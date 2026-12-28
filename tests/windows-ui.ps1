@@ -45,7 +45,7 @@ Click 855 147; [Windows.Forms.SendKeys]::SendWait('^a-20{ENTER}'); Start-Sleep 2
 Click 175 54; Shot 'report'
 Click 123 54; Shot 'on-top'
 Click 34 273; Start-Sleep 3; Shot 'went-to-it'
-Click 102 273; Start-Sleep 3; Shot 'took-it-off'
+Click 102 273; Start-Sleep 1; Shot 'took-it-off'
 Click 1000 18; Start-Sleep 1; Shot 'close-asks'
 Stop-Process $p
 Get-Content "$Out/stderr.txt"

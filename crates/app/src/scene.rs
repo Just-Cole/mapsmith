@@ -108,16 +108,19 @@ impl Scene {
         let old: Vec<(u32, Slot<Model>)> = std::mem::take(&mut self.models).into_iter().zip(&self.world.kinds).filter_map(|(m, n)| Some((*n, m?))).collect();
         self.world.redefine(lib.maps.clone(), lib.archetypes.clone());
         self.world.pinned = lib.layers.iter().flat_map(|l| l.maps.clone()).collect();
-        for (n, slot) in old {
+        for (n, mut slot) in old {
             // Anything that failed gets another go, because the new files may be what it lacked.
-            if matches!(slot, Slot::Failed) || matches!(&slot, Slot::Ready(m, _) if !m.done) {
-                continue;
+            // Models short of a texture stay up while it's looked for again.
+            let Slot::Ready(m, _) = &mut slot else { continue };
+            for p in m.levels.iter_mut().flat_map(|l| &mut l.parts) {
+                p.done = p.satisfied();
+                m.done &= p.done;
             }
             let a = lib.archetypes.get(&n);
             let file = a.map(|a| a.asset_name).filter(|h| *h != 0).unwrap_or(n);
             let (txd, ydd) = a.map_or((0, 0), |a| (a.texture_dictionary, a.drawable_dictionary));
-            let grey = matches!(&slot, Slot::Ready(m, _) if m.levels.iter().flat_map(|l| &l.parts).any(|p| !p.satisfied()));
-            if grey || [n, file].iter().any(|f| hit(Kind::Ydr, *f) || hit(Kind::Yft, *f)) || hit(Kind::Ytd, txd) || hit(Kind::Ydd, ydd) {
+            let kind = |l: &Library| l.archetypes.get(&n).map(|a| (a.asset_name, a.texture_dictionary, a.drawable_dictionary));
+            if kind(&self.lib) != kind(&lib) || [n, file].iter().any(|f| hit(Kind::Ydr, *f) || hit(Kind::Yft, *f)) || hit(Kind::Ytd, txd) || hit(Kind::Ydd, ydd) {
                 continue;
             }
             let k = self.world.kind(n) as usize;
