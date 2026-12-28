@@ -134,7 +134,7 @@ function drawMap(m) {
   $('stats').textContent = `${s.waiting ? `Loading ${s.waiting}   ` : ''}${m.eye.map(v => v.toFixed(1)).join(', ')}   ${s.objects.toLocaleString()} objects   ${(s.triangles / 1e6).toFixed(1)}M triangles   ${S.fps || 0} fps`;
   document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === m.tool));
   $('snap').setAttribute('aria-pressed', m.snap);
-  document.querySelectorAll('.needs').forEach(b => b.disabled = !m.selected && !(m.inside && m.inside.piece));
+  document.querySelectorAll('.needs').forEach(b => b.disabled = !m.selected && !(m.inside && m.inside.piece && ['delete', 'focus'].includes(b.dataset.do)));
 
   const f = m.found;
   if (f && f.in === 'models') {

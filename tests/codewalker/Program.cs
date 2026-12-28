@@ -8,11 +8,11 @@ foreach (var f in args) {
     var y = new YbnFile(); y.Load(b, e);
     var all = (y.Bounds as BoundComposite)?.Children?.data_items ?? new[] { y.Bounds };
     foreach (var c in all.Cast<BoundBVH>()) Console.WriteLine($" {c.Type} {c.PolygonsCount} polygons {c.MaterialsCount} materials, trees {c.BVH.Trees.data_items.Length}");
-    // Drop a line on the floor and on each shape. CodeWalker walks the tree we built to find them.
+    // Drop a line, a little off straight because their cylinders need that, on the floor and on each shape. CodeWalker walks the tree we built to find them.
     foreach (var (n, px, py) in new[] { ("floor", 0.03f, 0.05f), ("corner", 4.93f, -4.97f), ("box", 2.1f, 2.1f), ("sphere", -2f, 2f), ("capsule", -2f, -2f), ("cylinder", 2f, -2f), ("beside", 5.5f, 0f) }) {
-      var ray = new Ray(new Vector3(px, py, 5), new Vector3(0, 0, -1));
+      var ray = new Ray(new Vector3(px, py - 0.03f, 5), Vector3.Normalize(new Vector3(0, 0.01f, -1)));
       var r = y.Bounds.RayIntersect(ref ray);
-      Console.WriteLine(r.Hit ? $" {n}: {r.HitPolygon.Type} at {5 - r.HitDist:F1}, {r.Material.Type}, room {r.Material.RoomId}" : $" {n}: nothing");
+      Console.WriteLine(r.Hit ? $" {n}: {r.HitPolygon.Type} at {r.Position.Z + 0.001:F1}, material {r.Material.Type.Index}, room {r.Material.RoomId}" : $" {n}: nothing");
     }
     Console.WriteLine($"codewalker re-saved it: {(y.Save().Length > 100000 ? "yes" : "no")}");
   } else if (f.EndsWith(".ytyp")) {

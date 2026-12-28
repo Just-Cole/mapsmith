@@ -330,7 +330,7 @@ fn read_polys(r: &Resource, p: u64, m: &Pose, out: &mut Vec<Poly>) -> Result<()>
                 // Four corners, no two sharing an edge.
                 let [a, b, c, d] = [at(u(4))?, at(u(6))?, at(u(8))?, at(u(10))?];
                 let edge = |x: V3, y: V3, z: V3, w: V3| mul(sub(add(x, y), add(z, w)), 0.25);
-                Shape::Box(mul(add(add(a, b), add(c, d)), 0.25), [edge(c, d, a, b), edge(b, d, a, c), edge(b, c, a, d)])
+                Shape::Box(mul(add(add(a, b), add(c, d)), 0.25), [edge(b, d, a, c), edge(c, d, a, b), edge(b, c, a, d)])
             }
             4 => Shape::Cylinder(at(u(2))?, at(u(8))?, radius),
             _ => continue,
@@ -561,9 +561,13 @@ fn put_chunk(t: &mut Tail, polys: &[Poly]) -> Result<(u64, [V3; 2])> {
                 r[4..8].copy_from_slice(&radius.to_le_bytes());
                 if matches!(polys[*i].shape, Shape::Capsule(..)) { 2 } else { 4 }
             }
-            Shape::Box(c, e) => {
+            Shape::Box(c, mut e) => {
+                if (0..3).map(|i| cross(e[0], e[1])[i] * e[2][i]).sum::<f32>() < 0.0 {
+                    e[2] = mul(e[2], -1.0);
+                }
                 let p = |x: f32, y: f32, z: f32| add(c, add(mul(e[0], x), add(mul(e[1], y), mul(e[2], z))));
-                for (n, v) in [p(-1., -1., -1.), p(-1., 1., 1.), p(1., -1., 1.), p(1., 1., -1.)].into_iter().enumerate() {
+                // The order matters: readers take the edges to be right-handed, and miss a box that isn't.
+                for (n, v) in [p(-1., -1., -1.), p(1., -1., 1.), p(-1., 1., 1.), p(1., 1., -1.)].into_iter().enumerate() {
                     half(4 + n * 2, corner(v));
                 }
                 3

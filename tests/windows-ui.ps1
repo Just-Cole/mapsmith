@@ -51,13 +51,14 @@ Click 123 54; Shot 'on-top'
 Click 34 273; Start-Sleep 3; Shot 'went-to-it'
 # Build a small interior: name it, put a model in, make it solid, save.
 Click 73 54; Click 100 94; [Windows.Forms.SendKeys]::SendWait('ty_garage'); Click 146 126; Start-Sleep 2; Shot 'new-mlo'
-Click 72 54; Click 100 94; [Windows.Forms.SendKeys]::SendWait('office1'); Start-Sleep 1; Click 60 165; Shot 'model-picked'
+Click 72 54; Click 100 128; [Windows.Forms.SendKeys]::SendWait('office1'); Start-Sleep 1; Shot 'searched'; Click 60 206; Shot 'model-picked'
 Click 510 420; Start-Sleep 3; Shot 'placed-inside'
-Click 24 54; Click 136 309; Start-Sleep 4; Shot 'made-solid'
+Click 24 54; Click 136 338; Start-Sleep 4; Shot 'made-solid'
 [Windows.Forms.SendKeys]::SendWait('^s'); Start-Sleep 2; Shot 'saved'
 [Windows.Forms.SendKeys]::SendWait('c'); Start-Sleep 1
-Click 122 54; Click 122 54; Shot 'last'
+Click 24 54; Shot 'last'
 Get-ChildItem -Recurse -File $made | ForEach-Object { "$($_.Name) $($_.Length)" }
+[Windows.Forms.SendKeys]::SendWait('^d'); Start-Sleep 1
 Click 1000 18; Start-Sleep 1; Shot 'close-asks'
 Stop-Process $p -ErrorAction SilentlyContinue
 Get-Content "$Out/stderr.txt"
