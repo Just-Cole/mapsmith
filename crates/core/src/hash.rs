@@ -48,7 +48,7 @@ exteriorVisibiltyDepth attachedObjects roomFrom roomTo mirrorPriority opacity au
 locations minExtents maxExtents percentage range startHour endHour orientX orientY perpendicularLength \
 carModel bodyColorRemap1 bodyColorRemap2 bodyColorRemap3 bodyColorRemap4 popGroup livery direction falloff \
 falloffExponent hash coneInnerAngle coneOuterAngleOrCapExt coronaIntensity RGBI numStreetLights category \
-instances offsetPosition offsetRotation effectHash fxName fxType boneTag scale probability color \
+timeAndStateFlags rage__fwInstancedMapData instances offsetPosition offsetRotation effectHash fxName fxType boneTag scale probability color \
 LODTYPES_DEPTH_HD LODTYPES_DEPTH_LOD LODTYPES_DEPTH_SLOD1 LODTYPES_DEPTH_SLOD2 LODTYPES_DEPTH_SLOD3 \
 LODTYPES_DEPTH_SLOD4 LODTYPES_DEPTH_ORPHANHD PRI_REQUIRED PRI_OPTIONAL_HIGH PRI_OPTIONAL_MEDIUM \
 PRI_OPTIONAL_LOW ASSET_TYPE_UNINITIALIZED ASSET_TYPE_FRAGMENT ASSET_TYPE_DRAWABLE \
@@ -74,7 +74,7 @@ glass_reflect glass_pv glass_pv_env glass_spec glass_emissive glass_emissivenigh
 trees trees_normal trees_normal_spec trees_lod trees_shadow_proxy cable terrain_cb_4lyr terrain_cb_4lyr_2tex \
 terrain_cb_w_4lyr terrain_cb_w_4lyr_2tex terrain_cb_w_4lyr_spec parallax parallax_specmap ptfx_model spec_tnt \
 normal_tnt normal_spec_tnt default_tnt default_noedge default_detail normal_detail gta_default gta_spec \
-gta_normal gta_normal_spec weapon_normal_spec_tnt";
+gta_normal gta_normal_spec water_river water_riverlod water_riverocean water_rivershallow water_shallow water_fountain water_terrainfoam water_riverfoam water_foam water_poolenv water_decal weapon_normal_spec_tnt";
 
 pub fn shader_name(h: u32) -> String {
     static T: OnceLock<HashMap<u32, &'static str>> = OnceLock::new();

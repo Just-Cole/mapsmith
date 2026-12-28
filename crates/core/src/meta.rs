@@ -177,6 +177,14 @@ impl<'a> Meta<'a> {
         Ok(Meta { res, infos, blocks, root })
     }
 
+    /// Address of the root struct.
+    pub(crate) fn root_addr(&self) -> Result<u64> {
+        self.root.checked_sub(1).and_then(|i| self.blocks.get(i)).map(|b| b.ptr).ok_or(Error::OutOfBounds("root block"))
+    }
+    pub(crate) fn has_struct(&self, name: u32) -> bool {
+        self.infos.contains_key(&name)
+    }
+
     pub fn root(&self) -> Result<Struct> {
         let b = self.root.checked_sub(1).and_then(|i| self.blocks.get(i)).ok_or(Error::OutOfBounds("root block"))?;
         self.read_struct(b.name, b.ptr, 0, &mut 0)

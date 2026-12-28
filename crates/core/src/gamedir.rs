@@ -18,10 +18,15 @@ pub enum Kind {
     Ytd,
     Ymap,
     Ytyp,
+    /// A list of which texture dictionaries share a parent.
+    Parents,
 }
 
 fn kind_of(path: &str) -> Option<(Kind, &str)> {
     let name = path.rsplit('/').next().unwrap_or(path);
+    if ["gtxd.meta", "gtxd.ymt", "mph4_gtxd.ymt", "vehicles.meta"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        return Some((Kind::Parents, name));
+    }
     let (stem, ext) = name.rsplit_once('.')?;
     let k = match ext.to_ascii_lowercase().as_str() {
         "ydr" => Kind::Ydr,
@@ -49,6 +54,8 @@ pub struct GameDir {
     disks: Vec<PathBuf>,
     keys: Option<Arc<Keys>>,
     assets: HashMap<(Kind, u32), Asset>,
+    /// Every parent list there is, in load order. They add up instead of overriding.
+    parents: Vec<Asset>,
     pub names: HashMap<u32, String>,
     /// Archives that couldn't be read, and why.
     pub problems: Vec<String>,
@@ -136,9 +143,29 @@ impl GameDir {
         if let Some((kind, stem)) = kind_of(path) {
             let stem = stem.to_ascii_lowercase();
             let name = name_hash(&stem);
+            if kind == Kind::Parents {
+                self.parents.push(Asset { name, kind, disk, inside });
+                return;
+            }
             self.names.insert(name, stem);
             self.assets.insert((kind, name), Asset { name, kind, disk, inside });
         }
+    }
+
+    /// Child to parent texture dictionary. The first mention wins, as in CodeWalker.
+    pub fn texture_parents(&self) -> HashMap<u32, u32> {
+        let mut out = HashMap::new();
+        for a in &self.parents {
+            for (c, p) in self.load(a).and_then(|b| crate::txdparents::read(&b)).unwrap_or_default() {
+                out.entry(c).or_insert(p);
+            }
+        }
+        out
+    }
+
+    /// The file on disk, if the asset isn't inside an archive.
+    pub fn loose_path(&self, a: &Asset) -> Option<&Path> {
+        a.inside.is_none().then(|| self.disks[a.disk].as_path())
     }
 
     pub fn find(&self, kind: Kind, name: u32) -> Option<&Asset> {

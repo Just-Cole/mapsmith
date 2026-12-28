@@ -1,4 +1,4 @@
-use mapsmith_core::{drawable, hash, map, meta, resource::Resource, rpf, texture, Error};
+use mapsmith_core::{drawable, hash, map, mapedit, meta, resource::Resource, rpf, texture, Error};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
@@ -182,18 +182,16 @@ fn pack(dir: &str, out: &str) -> Res<()> {
 }
 
 fn move_entity(i: &str, o: &str, n: &str, p: [&str; 3]) -> Res<()> {
-    let mut res = load(i)?;
+    let res = load(i)?;
     let n: usize = n.parse()?;
-    let m = map::read_ymap(&res)?;
-    let e = m.entities.get(n).ok_or("no entity with that number")?;
-    let t = map::Transform {
-        position: [p[0].parse()?, p[1].parse()?, p[2].parse()?],
-        rotation: e.rotation,
-        scale_xy: e.scale_xy,
-        scale_z: e.scale_z,
-    };
-    map::set_entity_transform(&mut res, n, t, 50.0)?;
-    fs::write(o, res.to_bytes()?)?;
-    println!("moved entity {n} from {:?} to {:?}", e.position, t.position);
+    let mut list = map::read_ymap(&res)?.entities;
+    let e = list.get_mut(n).ok_or("no entity with that number")?;
+    let from = e.position;
+    e.position = [p[0].parse()?, p[1].parse()?, p[2].parse()?];
+    let to = e.position;
+    let b = mapedit::write(&res, &list, |_| 50.0)?.to_bytes()?;
+    mapedit::verify(&b, &list)?;
+    fs::write(o, b)?;
+    println!("moved entity {n} from {from:?} to {to:?}");
     Ok(())
 }

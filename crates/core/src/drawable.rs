@@ -22,6 +22,8 @@ pub struct Shader {
     /// Render bucket: 0 opaque, 1 alpha, 2 decal, 3 cutout, and so on.
     pub bucket: u8,
     pub diffuse: Option<String>,
+    /// Terrain: four ground textures and the mask that mixes them.
+    pub layers: Option<[Option<String>; 5]>,
     /// Every texture the material asks for, by parameter name hash.
     pub textures: Vec<(u32, String)>,
 }
@@ -33,6 +35,9 @@ pub struct Mesh {
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub colors: Vec<[u8; 4]>,
+    /// Second texture coordinates and colour, used to mix terrain. The colour may be absent.
+    pub uvs2: Vec<[f32; 2]>,
+    pub colors2: Option<Vec<[u8; 4]>>,
     pub indices: Vec<u16>,
 }
 
@@ -115,11 +120,20 @@ fn read_shader(r: &Resource, p: u64) -> Result<Shader> {
         }
     }
     let find = |n: &str| textures.iter().find(|t| t.0 == name_hash(n)).map(|t| t.1.clone());
-    // Terrain blends several layers. The first stands in for all of them for now.
-    let diffuse = ["DiffuseSampler", "TextureSampler_layer0", "DiffuseTexture_layer0", "PlateBgSampler"]
-        .iter()
-        .find_map(|n| find(n));
-    Ok(Shader { name: shader_name(name), bucket: r.u8(p + 0x11)?, diffuse, textures })
+    let layers = ["texturesampler_layer0", "texturesampler_layer1", "texturesampler_layer2", "texturesampler_layer3", "lookupsampler"].map(find);
+    let layers = layers[0].is_some().then_some(layers);
+    // The colour texture has a few names. Failing those, take one that isn't known to be something else.
+    const COLOR: [&str; 6] = ["diffusesampler", "platebgsampler", "diffusesampler2", "diffuseextrasampler", "texturesamplerdiffpal", "texturesamp"];
+    const OTHER: [&str; 22] = [
+        "bumpsampler", "specsampler", "detailsampler", "tintpalettesampler", "distancemapsampler", "heightsampler", "environmentsampler",
+        "flowsampler", "fogsampler", "foamsampler", "lookupsampler", "dirtsampler", "dirtbumpsampler", "stipplesampler", "furmasksampler",
+        "platebgbumpsampler", "fontsampler", "fontnormalsampler", "comboheightsamplerfur01", "comboheightsamplerfur23",
+        "comboheightsamplerfur45", "comboheightsamplerfur67",
+    ];
+    let diffuse = COLOR.iter().find_map(|n| find(n)).or_else(|| layers.as_ref().and_then(|l| l[0].clone())).or_else(|| {
+        textures.iter().find(|t| !OTHER.iter().any(|n| t.0 == name_hash(n))).map(|t| t.1.clone())
+    });
+    Ok(Shader { name: shader_name(name), bucket: r.u8(p + 0x11)?, diffuse, layers, textures })
 }
 
 fn read_model(r: &Resource, p: u64, out: &mut Vec<Mesh>) -> Result<()> {
@@ -184,7 +198,7 @@ fn read_geometry(r: &Resource, p: u64, shader: u16, bone: u8) -> Result<Mesh> {
     }
     let data = if count == 0 { &[][..] } else { r.bytes(at, count.saturating_mul(stride))? };
     let f = |b: &[u8]| f32::from_le_bytes(b[..4].try_into().unwrap());
-    let mut m = Mesh { shader, bone, positions: vec![], normals: vec![], uvs: vec![], colors: vec![], indices: vec![] };
+    let mut m = Mesh { shader, bone, positions: vec![], normals: vec![], uvs: vec![], colors: vec![], uvs2: vec![], colors2: offs[5].map(|_| vec![]), indices: vec![] };
     for v in data.chunks_exact(stride.max(1)) {
         if let Some((o, t)) = offs[0] {
             m.positions.push(match t {
@@ -203,11 +217,16 @@ fn read_geometry(r: &Resource, p: u64, shader: u16, bone: u8) -> Result<Mesh> {
             Some((o, 8..=10)) => v[o..o + 4].try_into().unwrap(),
             _ => [255; 4],
         });
-        m.uvs.push(match offs[6] {
+        let uv = |slot: Option<(usize, u64)>| match slot {
             Some((o, 5..=7)) => [f(&v[o..]), f(&v[o + 4..])],
             Some((o, 1 | 3)) => [half(&v[o..]), half(&v[o + 2..])],
             _ => [0.0; 2],
-        });
+        };
+        m.uvs.push(uv(offs[6]));
+        m.uvs2.push(uv(offs[7].or(offs[6])));
+        if let (Some(c), Some((o, t))) = (&mut m.colors2, offs[5]) {
+            c.push(if matches!(t, 8..=10) { v[o..o + 4].try_into().unwrap() } else { [0; 4] });
+        }
     }
     let ni = r.u32(ib + 8)? as usize;
     if ni > 0 {

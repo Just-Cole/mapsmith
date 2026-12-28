@@ -1,0 +1,123 @@
+# Layout of the structs in a .ymap. struct NAME KEY FLAGS SIZE, then its fields:
+# NAME OFFSET TYPE UNKNOWN ELEMENT REFERENCE. A dash describes an array's elements.
+struct rage__fwInstancedMapData 1836780118 768 48
+ImapLink 8 74 0 0 0
+- 0 5 0 0 rage__fwPropInstanceListDef
+PropInstanceList 16 82 0 1 0
+- 0 5 0 0 rage__fwGrassInstanceListDef
+GrassInstanceList 32 82 0 3 0
+struct CLODLight 2325189228 768 136
+- 0 5 0 0 FloatXYZ
+direction 8 82 0 0 0
+- 0 33 0 0 0
+falloff 24 82 0 2 0
+- 0 33 0 0 0
+falloffExponent 40 82 0 4 0
+- 0 21 0 0 0
+timeAndStateFlags 56 82 0 6 0
+- 0 21 0 0 0
+hash 72 82 0 8 0
+- 0 17 0 0 0
+coneInnerAngle 88 82 0 10 0
+- 0 17 0 0 0
+coneOuterAngleOrCapExt 104 82 0 12 0
+- 0 17 0 0 0
+coronaIntensity 120 82 0 14 0
+struct CDistantLODLight 2820908419 768 48
+- 0 5 0 0 FloatXYZ
+position 8 82 0 0 0
+- 0 21 0 0 0
+RGBI 24 82 0 2 0
+numStreetLights 40 19 0 0 0
+category 42 19 0 0 0
+struct CBlockDesc 2015795449 768 72
+version 0 21 0 0 0
+flags 4 21 0 0 0
+name 8 68 0 0 0
+exportedBy 24 68 0 0 0
+owner 40 68 0 0 0
+time 56 68 0 0 0
+struct CMapData 3448101671 1024 512
+name 8 74 0 0 0
+parent 12 74 0 0 0
+flags 16 21 0 0 0
+contentFlags 20 21 0 0 0
+streamingExtentsMin 32 51 0 0 0
+streamingExtentsMax 48 51 0 0 0
+entitiesExtentsMin 64 51 0 0 0
+entitiesExtentsMax 80 51 0 0 0
+- 0 7 0 0 0
+entities 96 82 0 8 0
+- 0 5 0 0 rage__fwContainerLodDef
+containerLods 112 82 0 10 0
+- 0 5 0 0 BoxOccluder
+boxOccluders 128 82 4 12 0
+- 0 5 0 0 OccludeModel
+occludeModels 144 82 4 14 0
+- 0 74 0 0 0
+physicsDictionaries 160 82 0 16 0
+instancedData 176 5 0 0 rage__fwInstancedMapData
+- 0 5 0 0 CTimeCycleModifier
+timeCycleModifiers 224 82 0 19 0
+- 0 5 0 0 CCarGen
+carGenerators 240 82 0 21 0
+LODLightsSOA 256 5 0 0 CLODLight
+DistantLODLightsSOA 392 5 0 0 CDistantLODLight
+block 440 5 0 0 CBlockDesc
+struct CEntityDef 1825799514 1024 128
+archetypeName 8 74 0 0 0
+flags 12 21 0 0 0
+guid 16 21 0 0 0
+position 32 51 0 0 0
+rotation 48 52 0 0 0
+scaleXY 64 33 0 0 0
+scaleZ 68 33 0 0 0
+parentIndex 72 20 0 0 0
+lodDist 76 33 0 0 0
+childLodDist 80 33 0 0 0
+lodLevel 84 98 0 0 rage__eLodType
+numChildren 88 21 0 0 0
+priorityLevel 92 98 0 0 rage__ePriorityLevel
+- 0 7 0 0 0
+extensions 96 82 0 13 0
+ambientOcclusionMultiplier 112 20 0 0 0
+artificialAmbientOcclusion 116 20 0 0 0
+tintValue 120 21 0 0 0
+struct CMloInstanceDef 2151576752 1024 160
+archetypeName 8 74 0 0 0
+flags 12 21 0 0 0
+guid 16 21 0 0 0
+position 32 51 0 0 0
+rotation 48 52 0 0 0
+scaleXY 64 33 0 0 0
+scaleZ 68 33 0 0 0
+parentIndex 72 20 0 0 0
+lodDist 76 33 0 0 0
+childLodDist 80 33 0 0 0
+lodLevel 84 98 0 0 rage__eLodType
+numChildren 88 21 0 0 0
+priorityLevel 92 98 0 0 rage__ePriorityLevel
+- 0 7 0 0 0
+extensions 96 82 0 13 0
+ambientOcclusionMultiplier 112 20 0 0 0
+artificialAmbientOcclusion 116 20 0 0 0
+tintValue 120 21 0 0 0
+groupId 128 21 0 0 0
+floorId 132 21 0 0 0
+- 0 74 0 0 0
+defaultEntitySets 136 82 0 20 0
+numExitPortals 152 21 0 0 0
+MLOInstflags 156 21 0 0 0
+enum rage__eLodType 1856311430
+LODTYPES_DEPTH_HD 0
+LODTYPES_DEPTH_LOD 1
+LODTYPES_DEPTH_SLOD1 2
+LODTYPES_DEPTH_SLOD2 3
+LODTYPES_DEPTH_SLOD3 4
+LODTYPES_DEPTH_ORPHANHD 5
+LODTYPES_DEPTH_SLOD4 6
+enum rage__ePriorityLevel 2200357711
+PRI_REQUIRED 0
+PRI_OPTIONAL_HIGH 1
+PRI_OPTIONAL_MEDIUM 2
+PRI_OPTIONAL_LOW 3

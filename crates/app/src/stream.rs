@@ -22,9 +22,29 @@ pub struct Part {
     pub first_index: u32,
     pub index_count: u32,
     pub base_vertex: i32,
-    pub texture: Option<u32>,
+    pub look: Look,
     pub pass: Pass,
     pub glow: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Look {
+    /// One texture, by name hash. None when the material has none.
+    Plain(Option<u32>),
+    /// Four ground textures and the mask that mixes them.
+    Ground([Option<u32>; 5]),
+    Water,
+}
+
+impl Look {
+    pub fn names(&self) -> impl Iterator<Item = u32> + '_ {
+        let (a, b) = match self {
+            Look::Plain(t) => (*t, &[][..]),
+            Look::Ground(l) => (None, &l[..]),
+            Look::Water => (None, &[][..]),
+        };
+        a.into_iter().chain(b.iter().flatten().copied())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +60,8 @@ pub struct ModelData {
     pub indices: Vec<u16>,
     pub parts: Vec<Part>,
     pub textures: Vec<TextureData>,
+    /// Names behind the hashes in `parts`, for telling people what's missing.
+    pub texture_names: Vec<(u32, String)>,
     pub center: [f32; 3],
     pub radius: f32,
 }
@@ -61,6 +83,9 @@ pub struct Library {
     pub dir: GameDir,
     pub maps: HashMap<u32, MapInfo>,
     pub archetypes: HashMap<u32, Archetype>,
+    pub parents: HashMap<u32, u32>,
+    /// Which loose .ytd holds each texture, for models that don't say where theirs are.
+    pub loose_textures: HashMap<u32, u32>,
     pub problems: Vec<String>,
 }
 
@@ -98,7 +123,15 @@ impl Library {
                 });
             }
         });
-        Library { maps: maps.into_inner().unwrap(), archetypes: archetypes.into_inner().unwrap(), problems: problems.into_inner().unwrap(), dir }
+        let mut loose_textures = HashMap::new();
+        let loose: Vec<Asset> = dir.all(Kind::Ytd).into_iter().filter(|a| dir.loose_path(a).is_some()).collect();
+        for a in loose.iter().take(3000) {
+            let list = dir.load(a).and_then(|b| Resource::parse(&b)).and_then(|r| texture::read_ytd(&r));
+            list.unwrap_or_default().iter().for_each(|t| {
+                loose_textures.insert(t.hash(), a.name);
+            });
+        }
+        Library { parents: dir.texture_parents(), loose_textures, maps: maps.into_inner().unwrap(), archetypes: archetypes.into_inner().unwrap(), problems: problems.into_inner().unwrap(), dir }
     }
 
     fn load(&self, k: Key, bc: bool) -> Result<Loaded, String> {
@@ -145,6 +178,9 @@ fn pack_texture(t: &texture::Texture, r: &Resource, bc: bool) -> Option<TextureD
     Some(TextureData { name: t.hash(), format: if native { t.format } else { Rgba8 }, mips })
 }
 
+/// Bytes per vertex: position, normal, uv, colour, second uv, second colour.
+pub const STRIDE: usize = 48;
+
 fn pack_model(d: &drawable::Drawable, r: &Resource, bc: bool) -> ModelData {
     let lod = d.lods.iter().find(|l| !l.is_empty()).map_or(&[][..], |l| l);
     let mut m = ModelData {
@@ -152,23 +188,41 @@ fn pack_model(d: &drawable::Drawable, r: &Resource, bc: bool) -> ModelData {
         indices: vec![],
         parts: vec![],
         textures: d.textures.iter().filter_map(|t| pack_texture(t, r, bc)).collect(),
+        texture_names: vec![],
         center: d.center,
         radius: d.radius,
     };
     for g in lod {
         let s = d.shaders.get(g.shader as usize);
-        let base = (m.vertices.len() / 36) as i32;
+        let name = |t: &String| name_hash(t);
+        let look = match s {
+            Some(s) if s.layers.is_some() => Look::Ground(std::array::from_fn(|i| s.layers.as_ref().unwrap()[i].as_ref().map(name))),
+            Some(s) if s.name.starts_with("water") => Look::Water,
+            s => Look::Plain(s.and_then(|s| s.diffuse.as_ref()).map(name)),
+        };
+        let ground = matches!(look, Look::Ground(_));
+        if let Some(s) = s {
+            m.texture_names.extend(s.diffuse.iter().chain(s.layers.iter().flatten().flatten()).map(|t| (name_hash(t), t.to_ascii_lowercase())));
+        }
+        let base = (m.vertices.len() / STRIDE) as i32;
         for i in 0..g.positions.len() {
             for f in g.positions[i].iter().chain(&g.normals[i]).chain(&g.uvs[i]) {
                 m.vertices.extend_from_slice(&f.to_le_bytes());
             }
-            m.vertices.extend_from_slice(&g.colors[i]);
+            let mut c = g.colors[i];
+            // Terrain without a second colour takes its mix from the mask alone.
+            if ground && g.colors2.is_none() {
+                c[3] = 0;
+            }
+            m.vertices.extend_from_slice(&c);
+            g.uvs2[i].iter().for_each(|f| m.vertices.extend_from_slice(&f.to_le_bytes()));
+            m.vertices.extend_from_slice(&g.colors2.as_ref().map_or([0; 4], |c| c[i]));
         }
         m.parts.push(Part {
             first_index: m.indices.len() as u32,
             index_count: g.indices.len() as u32,
             base_vertex: base,
-            texture: s.and_then(|s| s.diffuse.as_deref()).map(name_hash),
+            look,
             pass: match s.map_or(0, |s| s.bucket) {
                 1 | 7 => Pass::Glass,
                 2 => Pass::Decal,

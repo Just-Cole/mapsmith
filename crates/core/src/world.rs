@@ -42,6 +42,7 @@ pub struct World {
     loaded: HashMap<u32, Arc<Ymap>>,
     nodes: Vec<Node>,
     roots: Vec<usize>,
+    start: HashMap<u32, usize>,
     stale: bool,
 }
 
@@ -126,6 +127,26 @@ impl World {
                     Some(p) => self.nodes[p].children.push(base + i),
                     None => self.roots.push(base + i),
                 }
+            }
+        }
+        self.start = start;
+    }
+
+    pub fn map(&self, name: u32) -> Option<&Arc<Ymap>> {
+        self.loaded.get(&name)
+    }
+
+    /// Change one entity where it stands, without joining the whole map up again. Fine for
+    /// anything but its place in the detail levels.
+    pub fn adjust(&mut self, (map, index): (u32, u32), change: impl Fn(&mut Entity)) {
+        if self.stale {
+            self.link();
+        }
+        let Some(m) = self.loaded.get_mut(&map) else { return };
+        if (index as usize) < m.entities.len() {
+            change(&mut Arc::make_mut(m).entities[index as usize]);
+            if let Some(n) = self.start.get(&map).and_then(|s| self.nodes.get_mut(s + index as usize)) {
+                change(&mut n.entity);
             }
         }
     }
@@ -234,7 +255,7 @@ mod tests {
 
     fn ent(archetype: u32, x: f32, lod_level: i32, lod: f32, child: f32, parent_index: i32, num_children: u32) -> Entity {
         Entity {
-            archetype, guid: 0, flags: 0, position: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0], scale_xy: 1.0, scale_z: 1.0,
+            addr: 0, archetype, guid: 0, flags: 0, position: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0], scale_xy: 1.0, scale_z: 1.0,
             lod_dist: lod, child_lod_dist: child, parent_index, lod_level, num_children, is_mlo: false,
         }
     }

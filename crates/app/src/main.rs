@@ -163,7 +163,7 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
     quiet = 0;
     loop {
         let t = Instant::now();
-        stats = scene.draw(&mut r, &view, (w, h), &cam);
+        stats = scene.draw(&mut r, &view, (w, h), &cam, &[]);
         cost = t.elapsed();
         r.gpu.device.poll(wgpu::Maintain::Wait);
         quiet = if scene.waiting == 0 { quiet + 1 } else { 0 };
@@ -179,6 +179,7 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
         "loaded in {:.2?}: {} objects, {} triangles, {} draws, {} MB, last frame's CPU work {:.2?}",
         start.elapsed(), stats.objects, stats.triangles, stats.draws, scene.memory() >> 20, cost
     );
+    scene.missing.iter().take(30).for_each(|(t, a)| eprintln!("missing texture {t}, wanted by {}", scene.lib.dir.label(*a)));
     scene.failures.iter().for_each(|(why, n)| eprintln!("{n} failed: {why}"));
 
     let buf = r.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
@@ -280,9 +281,9 @@ impl App {
         let view = out.texture.create_view(&Default::default());
         let size = (v.config.width, v.config.height);
         let stats = match &mut self.scene {
-            Some(s) => s.draw(&mut v.renderer, &view, size, &self.cam),
+            Some(s) => s.draw(&mut v.renderer, &view, size, &self.cam, &[]),
             None => {
-                v.renderer.draw(&view, size, &self.cam, &[], 0.0);
+                v.renderer.draw(&view, size, &self.cam, &[], &[], 0.0);
                 Stats::default()
             }
         };

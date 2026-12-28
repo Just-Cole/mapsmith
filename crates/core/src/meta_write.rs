@@ -8,16 +8,10 @@ use crate::{Error, Result};
 /// An empty name marks an array's element description.
 pub type Fields<'a> = &'a [(&'a str, u32, u8, u16, u32)];
 
-/// Smallest page flags word that holds `size` bytes, and the size it really gives.
-fn pages(size: usize) -> Result<(u32, usize)> {
-    for shift in 0..16u32 {
-        let page = 0x2000usize << shift;
-        let n = size.div_ceil(page).max(1);
-        if n <= 127 {
-            return Ok(((n as u32) << 17 | shift, n * page));
-        }
-    }
-    Err(Error::Unsupported("a file this big".into()))
+/// Page flags for one page holding `size` bytes, and the size it really gives. The game may
+/// load pages apart from each other, so with one page nothing can end up split across two.
+pub(crate) fn one_page(size: usize) -> Result<(u32, usize)> {
+    (0..16u32).map(|s| (1 << 17 | s, 0x2000usize << s)).find(|p| p.1 >= size).ok_or_else(|| Error::Unsupported("a file this big".into()))
 }
 
 /// `structs`: name, size, fields. `blocks`: struct name, contents; the first is the root.
@@ -61,7 +55,7 @@ pub fn build(structs: &[(&str, u32, Fields)], blocks: &[(&str, Vec<u8>)]) -> Res
     sys[0x30..0x38].copy_from_slice(&t.to_le_bytes());
     sys[0x48..0x4A].copy_from_slice(&(structs.len() as u16).to_le_bytes());
     sys[0x4C..0x4E].copy_from_slice(&(blocks.len() as u16).to_le_bytes());
-    let (sys_flags, size) = pages(sys.len())?;
+    let (sys_flags, size) = one_page(sys.len())?;
     sys.resize(size, 0);
     Resource { version: 2, sys_flags, gfx_flags: 2 << 28, sys, gfx: vec![] }.to_bytes()
 }

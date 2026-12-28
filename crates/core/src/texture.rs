@@ -81,8 +81,13 @@ pub fn read_dictionary(res: &Resource, p: u64) -> Result<Vec<Texture>> {
     let (list, n) = (res.u64(p + 0x30)?, res.u16(p + 0x38)? as usize);
     let mut out = Vec::new();
     for t in res.pointers(list, n)? {
-        if t != 0 {
-            out.push(read_texture(res, t)?);
+        if t == 0 {
+            continue;
+        }
+        match read_texture(res, t) {
+            // One in an unknown format mustn't cost us the others.
+            Err(Error::Unsupported(_)) => {}
+            r => out.push(r?),
         }
     }
     Ok(out)

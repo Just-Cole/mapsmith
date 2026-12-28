@@ -6,11 +6,13 @@ pub mod drawable;
 pub mod gamedir;
 pub mod hash;
 pub mod map;
+pub mod mapedit;
 pub mod meta;
 pub mod meta_write;
 pub mod resource;
 pub mod rpf;
 pub mod texture;
+pub mod txdparents;
 pub mod world;
 
 use std::fmt;

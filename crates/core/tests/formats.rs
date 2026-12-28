@@ -1,4 +1,4 @@
-use mapsmith_core::{crypto::fake, drawable, hash::*, map, meta_write::build as meta_file, resource::Resource, rpf, texture};
+use mapsmith_core::{crypto::fake, drawable, hash::*, map, mapedit, meta_write::build as meta_file, resource::Resource, rpf, texture};
 use std::io::Cursor;
 
 fn put(b: &mut [u8], at: usize, v: &[f32]) {
@@ -83,30 +83,59 @@ fn reads_types() {
     assert_eq!((a[0].name, a[0].radius, a[0].bounds[0]), (joaat("prop_bench"), 4.0, [-1.0, -2.0, -3.0]));
 }
 
-#[test]
-fn moving_an_entity_survives_a_round_trip() {
-    let mut res = Resource::parse(&ymap()).unwrap();
-    let before = res.sys.clone();
-    let half = std::f32::consts::FRAC_1_SQRT_2;
-    let t = map::Transform { position: [5000.0, -20.0, 30.0], rotation: [0.0, 0.0, half, half], scale_xy: 1.5, scale_z: 2.0 };
-    map::set_entity_transform(&mut res, 0, t, 10.0).unwrap();
+fn radius(_: u32) -> f32 {
+    10.0
+}
 
-    let back = Resource::parse(&res.to_bytes().unwrap()).unwrap();
-    let m = map::read_ymap(&back).unwrap();
-    let e = &m.entities[0];
-    assert_eq!((e.position, e.rotation, e.scale_xy, e.scale_z), (t.position, t.rotation, 1.5, 2.0));
-    assert!(m.entities_extents[1][0] >= 5020.0, "extents must grow or the entity won't stream in");
-    assert!(m.streaming_extents[1][0] >= 5220.0);
-    let changed = before.iter().zip(&back.sys).filter(|(a, b)| a != b).count();
-    assert!(changed > 0 && changed <= 9 * 4 + 12 * 4, "only the edited fields may change, {changed} bytes did");
+/// Give the test map every field a real entity has, by starting from a blank one.
+fn furnished(n: usize) -> Resource {
+    let list: Vec<_> = (0..n).map(|i| map::Entity::new(100 + i as u32, [i as f32, 0.0, 5.0], 60.0)).collect();
+    mapedit::write(&mapedit::blank("test").unwrap(), &list, radius).unwrap()
+}
+
+#[test]
+fn editing_keeps_everything_else() {
+    // 300 entities need three blocks.
+    let mut res = furnished(300);
+    let tint = map::read_ymap(&res).unwrap().entities[7].addr + 120;
+    res.write(tint, &77u32.to_le_bytes()).unwrap();
+    let before = map::read_ymap(&res).unwrap();
+    assert!(before.streaming_extents[1][0] == 299.0 + 70.0 && before.streaming_extents[0][2] == -65.0);
+
+    let mut list = before.entities.clone();
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    (list[7].position, list[7].rotation, list[7].scale_z) = ([5000.0, -20.0, 30.0], [0.0, 0.0, half, half], 2.0);
+    list.remove(3);
+    list.push(map::Entity::new(joaat("prop_bench"), [1.0, 2.0, 3.0], 100.0));
+    let bytes = mapedit::write(&res, &list, radius).unwrap().to_bytes().unwrap();
+    mapedit::verify(&bytes, &list).unwrap();
+
+    let res = Resource::parse(&bytes).unwrap();
+    let m = map::read_ymap(&res).unwrap();
+    assert_eq!(m.entities.len(), 300);
+    assert_eq!((m.entities[6].archetype, m.entities[6].rotation), (107, [0.0, 0.0, half, half]));
+    assert_eq!(res.u32(m.entities[6].addr + 120).unwrap(), 77, "fields we don't edit must survive");
+    assert_eq!(m.entities[299].archetype, joaat("prop_bench"));
+    assert!(m.streaming_extents[1][0] >= 5080.0, "extents must grow or the entity won't stream in");
 }
 
 #[test]
 fn bad_edits_are_refused() {
-    let mut res = Resource::parse(&ymap()).unwrap();
-    let t = |x| map::Transform { position: [x, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0], scale_xy: 1.0, scale_z: 1.0 };
-    assert!(map::set_entity_transform(&mut res, 99, t(0.0), 1.0).is_err());
-    assert!(map::set_entity_transform(&mut res, 0, t(f32::NAN), 1.0).is_err());
+    let res = furnished(1);
+    let mut list = map::read_ymap(&res).unwrap().entities;
+    list[0].position[0] = f32::NAN;
+    assert!(mapedit::write(&res, &list, radius).is_err());
+}
+
+#[test]
+fn interiors_can_join_a_map_that_had_none() {
+    let mut mlo = map::Entity::new(9, [1.0; 3], 50.0);
+    (mlo.is_mlo, mlo.rotation) = (true, [0.0, 0.0, 1.0, 0.0]);
+    let list = [map::Entity::new(8, [0.0; 3], 50.0), mlo];
+    let bytes = mapedit::write(&mapedit::blank("x").unwrap(), &list, radius).unwrap().to_bytes().unwrap();
+    mapedit::verify(&bytes, &list).unwrap();
+    let m = map::read_ymap(&Resource::parse(&bytes).unwrap()).unwrap();
+    assert_eq!((m.name, m.entities[1].rotation), (joaat("x"), [0.0, 0.0, 1.0, 0.0]));
 }
 
 #[test]
@@ -236,7 +265,8 @@ fn reads_real_files() {
             "ytd" => texture::read_ytd(&res).unwrap(),
             "ymap" => {
                 map::read_ymap(&res).unwrap();
-                assert_eq!(Resource::parse(&res.to_bytes().unwrap()).unwrap().sys, res.sys);
+                let list = map::read_ymap(&res).unwrap().entities;
+                mapedit::verify(&mapedit::write(&res, &list, |_| 0.0).unwrap().to_bytes().unwrap(), &list).unwrap();
                 vec![]
             }
             _ => {
