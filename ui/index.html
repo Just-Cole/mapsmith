@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mapsmith viewer</title>
+<meta name="claude:search" content="A 3D viewer for GTA V and FiveM map files. Open .ydr models, .ytd textures, .ymap placements and .ytyp types, then orbit around or walk through them. Dark code-editor look with a viewport, file list and panels. Similar to CodeWalker.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <b>Mapsmith</b><span id="title"></span>
+  <label class="btn primary" for="pick">Open files</label>
+  <input id="pick" type="file" multiple>
+</header>
+<main>
+  <section id="view" aria-label="3D view">
+    <canvas id="gl" tabindex="0" aria-label="3D view of the open model"></canvas>
+    <p id="hint">Open a .ydr model to see it here. Pick its .ytd in the same go if it has one.</p>
+    <div id="stick" hidden><i></i></div>
+    <div id="tools">
+      <button id="orbit" aria-pressed="true">Orbit</button><button id="walk" aria-pressed="false">Walk</button><span></span>
+      <button id="cull" aria-pressed="true">Cutaway</button><button id="tex" aria-pressed="true">Textures</button><button id="frame">Recenter</button>
+    </div>
+  </section>
+  <aside>
+    <nav role="tablist" id="tabs"></nav>
+    <div id="panel" role="tabpanel"></div>
+  </aside>
+</main>
+<footer id="status" role="status">Starting</footer>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+:root{color-scheme:dark;--bg:#1e1e1e;--side:#252526;--bar:#323233;--line:#3c3c3c;--ink:#d4d4d4;--dim:#a0a0a0;--accent:#0e70c0;--focus:#4daafc;--warn:#e2b14a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;display:flex;flex-direction:column;height:100dvh;background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+button,.btn{font:inherit;color:var(--ink);background:none;border:0;border-radius:4px;padding:0 12px;min-height:40px;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap}
+button:hover,.btn:hover{background:#ffffff14}
+:focus-visible,#pick:focus-visible+*{outline:2px solid var(--focus);outline-offset:-2px}
+[hidden]{display:none!important}
+header{display:flex;align-items:center;gap:12px;background:var(--bar);padding:4px 6px 4px 14px;flex:none}
+header span{flex:1;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.primary{background:var(--accent);color:#fff}.primary:hover{background:#1a80d4}
+#pick{position:absolute;width:1px;height:1px;opacity:0}
+header:has(#pick:focus-visible) .btn{outline:2px solid var(--focus);outline-offset:2px}
+main{flex:1;min-height:0;display:flex;flex-direction:row-reverse}
+#view{flex:1;position:relative;background:#2b3036}
+#gl{width:100%;height:100%;display:block;touch-action:none;outline-offset:-2px}
+#hint{position:absolute;inset:0;margin:auto;height:max-content;max-width:300px;text-align:center;color:var(--ink);pointer-events:none}
+#tools{position:absolute;left:0;right:0;bottom:0;display:flex;background:#1e1e1ecc;overflow-x:auto}
+#tools span{flex:1}
+#tools button{border-radius:0;color:var(--dim)}
+#tools button[aria-pressed=true]{color:#fff;box-shadow:inset 0 2px var(--focus)}
+#stick{position:absolute;left:20px;bottom:60px;width:110px;height:110px;border-radius:50%;background:#0006;border:1px solid #fff5;touch-action:none}
+#stick i{position:absolute;left:33px;top:33px;width:44px;height:44px;border-radius:50%;background:#fffb}
+aside{width:320px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column}
+nav{display:flex;border-bottom:1px solid var(--line);flex:none;overflow-x:auto}
+nav button{border-radius:0;color:var(--dim);flex:1;justify-content:center}
+nav button[aria-selected=true]{color:#fff;box-shadow:inset 0 -2px var(--focus)}
+#panel{overflow:auto;flex:1;padding-block:4px}
+#panel p{margin:12px 14px;color:var(--dim)}
+.row{width:100%;border-radius:0;gap:10px;justify-content:flex-start;text-align:left;min-height:44px;padding:6px 14px;display:flex;align-items:center}
+.row.on{background:#04395e}
+.row div{flex:1}
+.row b,.row small{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row small{color:var(--dim);font-size:13px}.row.on small{color:#c9dcec}.row .bad{color:var(--warn);white-space:normal}
+.row canvas{width:44px;height:44px;flex:none;background:repeating-conic-gradient(#666 0 25%,#999 0 50%) 0/12px 12px;object-fit:contain}
+footer{flex:none;background:var(--accent);color:#fff;padding:3px 14px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:760px){main{flex-direction:column}#view{flex:3}aside{width:auto;flex:2;border:0;border-top:1px solid var(--line)}#tools button{padding:0 10px}}

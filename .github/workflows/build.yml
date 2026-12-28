@@ -1,0 +1,27 @@
+name: build
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked -p mapsmith
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mapsmith-windows
+          path: target/release/mapsmith.exe
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - run: ./build-web.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mapsmith-viewer
+          path: dist/index.html
