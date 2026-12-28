@@ -1,29 +1,90 @@
 name: build
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 jobs:
-  windows:
+  test:
     runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release --locked
-      - run: cargo build --release --locked -p mapsmith -p mapsmith-app
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mapsmith-windows
-          path: |
-            target/release/mapsmith.exe
-            target/release/mapsmith-app.exe
+      - id: v
+        name: Is this version released yet?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml | head -1)
+          test -n "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -qxF "v$v" <<< "$tags"; then echo new=false; else echo new=true; fi | tee -a "$GITHUB_OUTPUT"
+
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add wasm32-unknown-unknown
-      - run: ./build-web.py
+      - run: ./build-web.py && mv dist/index.html dist/mapsmith-viewer.html
       - uses: actions/upload-artifact@v4
         with:
           name: mapsmith-viewer
-          path: dist/index.html
+          path: dist/mapsmith-viewer.html
+
+  release:
+    needs: [test, web]
+    if: github.event_name == 'push' && needs.test.outputs.new == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      V: ${{ needs.test.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mapsmith-viewer
+          path: release
+      - name: Build
+        env:
+          MAPSMITH_RELEASE: "1"
+        run: |
+          cargo build --release --locked -p mapsmith -p mapsmith-app
+          cp target/release/mapsmith-app.exe release/Mapsmith.exe
+          cp target/release/mapsmith.exe release/mapsmith-cli.exe
+          test "$(release/Mapsmith.exe --version | tr -d '\r')" = "$V"
+          sum=$(sha256sum release/Mapsmith.exe | cut -c1-64)
+          echo "{\"version\":\"$V\",\"sha256\":\"$sum\"}" > release/latest.json
+      - name: Installer
+        run: |
+          find_iscc() { ls "/c/Program Files"*/Inno\ Setup*/ISCC.exe 2>/dev/null | head -1; }
+          [ -n "$(find_iscc)" ] || choco install innosetup -y --no-progress
+          MSYS2_ARG_CONV_EXCL='*' "$(find_iscc)" "/DVersion=$V" 'installer\mapsmith.iss'
+      - name: Try the installer
+        run: |
+          MSYS2_ARG_CONV_EXCL='*' release/Mapsmith-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+          test "$("$LOCALAPPDATA/Programs/Mapsmith/Mapsmith.exe" --version | tr -d '\r')" = "$V"
+      - name: Publish
+        run: gh release create "v$V" release/* --target "$GITHUB_SHA" --title "Mapsmith $V" --notes "Early version: it views maps and can't edit them yet. Most people want **Mapsmith-Setup.exe**. Windows may warn that the publisher is unknown, because the program isn't signed: choose More info, then Run anyway."
+      - name: Check that an older copy updates itself
+        run: |
+          MAPSMITH_VERSION=0.0.1 cargo build --release --locked -p mapsmith-app
+          cp target/release/mapsmith-app.exe old.exe
+          test "$(./old.exe --version | tr -d '\r')" = 0.0.1
+          for i in 1 2 3 4 5; do ./old.exe --update && break; sleep 10; done
+          test "$(./old.exe --version | tr -d '\r')" = "$V"
+      - name: Withdraw a broken release
+        if: failure()
+        run: gh release edit "v$V" --draft || true

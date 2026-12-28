@@ -31,10 +31,18 @@ GTA V Enhanced files (this targets Legacy), skeletons and adding or deleting ent
 
 ## Get it
 
-Every push builds a Windows program and the browser viewer. Open the latest run under
-**Actions** and download `mapsmith-windows` or `mapsmith-viewer`.
+Download **Mapsmith-Setup.exe** from the
+[latest release](https://github.com/Just-Cole/mapsmith/releases/latest) and run it. It installs
+for you only, without needing administrator rights. `Mapsmith.exe` on the same page is the
+app by itself, if you'd rather not install.
 
-Run `mapsmith-app` and choose a folder. Drag to look, WASD to fly, Q and E for down and up,
+Windows may warn that the publisher is unknown, because the program isn't signed. Choose
+**More info**, then **Run anyway**.
+
+Mapsmith looks for a new version when it starts and asks before updating. Start it with
+`--no-update` to skip that.
+
+Choose a folder when it opens. Drag to look, WASD to fly, Q and E for down and up,
 Shift for faster, scroll to change speed.
 
 ### Archive keys
@@ -46,15 +54,15 @@ in `%LOCALAPPDATA%\Mapsmith` and never writes to the game folder.
 
 ### Command line
 
-`mapsmith` is the command line tool:
+`mapsmith-cli.exe`, also on the release page:
 
-    mapsmith info shell.ydr
-    mapsmith json map.ymap
-    mapsmith textures shell.ytd out
-    mapsmith extract mod.rpf out
-    mapsmith move in.ymap out.ymap 0 120.5 -30 12
+    mapsmith-cli info shell.ydr
+    mapsmith-cli json map.ymap
+    mapsmith-cli textures shell.ytd out
+    mapsmith-cli extract mod.rpf out
+    mapsmith-cli move in.ymap out.ymap 0 120.5 -30 12
 
-The viewer is one HTML page. Open `.ydr`, `.ytd`, `.ymap` and `.ytyp` files in it
+`mapsmith-viewer.html` on the release page is one HTML page. Open `.ydr`, `.ytd`, `.ymap` and `.ytyp` files in it
 together. Files stay in your browser.
 
 ## Layout
@@ -68,6 +76,11 @@ together. Files stay in your browser.
 `cargo test` needs no game files. To run the readers over your own:
 `MAPSMITH_SAMPLES=path/to/stream cargo test`. To test streaming without the game, build a
 pretend city from any folder of models: `cargo run --example test_city MODELS OUT`.
+
+## Releasing
+
+Raise `version` in `Cargo.toml` and push to `main`. GitHub tests it, builds it, publishes the
+release, and checks that an older copy can update itself to it.
 
 ## Credit
 

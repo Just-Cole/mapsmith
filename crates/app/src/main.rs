@@ -5,6 +5,7 @@ mod keys;
 mod render;
 mod scene;
 mod stream;
+mod update;
 
 use mapsmith_core::gamedir::GameDir;
 use render::{Camera, Gpu, Renderer, Stats};
@@ -25,7 +26,8 @@ const HELP: &str = "mapsmith-app [FOLDER] [--at X,Y,Z] [--look YAW,PITCH] [--sho
 FOLDER is a GTA V folder, or any folder of map files such as FiveM resources.
 Drag to look, WASD to fly, Q and E for down and up, Shift for faster, scroll to change speed.
 --shot saves one picture once everything has loaded, without opening a window.
---codewalker names CodeWalker.Core.dll, which newer versions of the game need for their keys.";
+--codewalker names CodeWalker.Core.dll, which newer versions of the game need for their keys.
+--no-update skips the update check. --update installs any update and exits. --version says which this is.";
 
 struct Options {
     folder: Option<PathBuf>,
@@ -33,6 +35,7 @@ struct Options {
     look: [f32; 2],
     shot: Option<PathBuf>,
     codewalker: Option<PathBuf>,
+    no_update: bool,
 }
 
 fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
@@ -42,13 +45,14 @@ fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None };
+    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None, no_update: false };
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() {
         match x.as_str() {
             "--at" => o.at = Some(numbers(a.next())?),
             "--look" => o.look = numbers(a.next())?,
             "--shot" => o.shot = Some(a.next().ok_or("--shot needs a file name")?.into()),
+            "--no-update" => o.no_update = true,
             "--codewalker" => o.codewalker = Some(a.next().ok_or("--codewalker needs a file name")?.into()),
             _ if x.starts_with('-') => return Err(HELP.into()),
             _ => o.folder = Some(x.into()),
@@ -67,7 +71,29 @@ fn open(folder: &Path, codewalker: Option<&Path>, say: impl Fn(&str)) -> Result<
     Ok(stream::Library::open(dir, say))
 }
 
+/// For scripts: no windows, just an answer.
+fn update_quietly() -> Result<String, String> {
+    Ok(match update::check()? {
+        None => format!("Mapsmith {} is up to date", update::VERSION),
+        Some(u) => {
+            update::install(&u)?;
+            format!("Updated from {} to {}", update::VERSION, u.version)
+        }
+    })
+}
+
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") => return println!("{}", update::VERSION),
+        Some("--update") => match update_quietly() {
+            Ok(s) => return println!("{s}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
+        _ => {}
+    }
     if let Err(e) = run() {
         eprintln!("{e}");
         #[cfg(windows)]
@@ -79,6 +105,12 @@ fn main() {
 fn run() -> Result<(), String> {
     #[allow(unused_mut)]
     let mut o = options()?;
+    if update::IS_RELEASE && !o.no_update && o.shot.is_none() {
+        update::tidy();
+        if update::offer() {
+            return Ok(());
+        }
+    }
     #[cfg(windows)]
     if o.folder.is_none() {
         o.folder = rfd::FileDialog::new().set_title("Choose your GTA V folder, or a folder of map files").pick_folder();
