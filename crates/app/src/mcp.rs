@@ -50,7 +50,11 @@ type Res<T> = Result<T, String>;
 
 /// Run until the other program closes the connection.
 pub fn serve(folder: Option<PathBuf>, codewalker: Option<PathBuf>, resource: Option<PathBuf>) -> Res<()> {
-    let recent = || crate::settings::Settings::load().recent.first().map(PathBuf::from);
+    // The game, if it's been open lately, or else whatever was.
+    let recent = || {
+        let all: Vec<PathBuf> = crate::settings::Settings::load().recent.into_iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+        all.iter().find(|p| p.join("GTA5.exe").is_file()).or(all.first()).cloned()
+    };
     let folder = folder.or_else(recent).ok_or("Which folder? Open your GTA V folder in Mapsmith once, or add it after --mcp.")?;
     let (tx, loading) = channel();
     let f = folder.clone();
