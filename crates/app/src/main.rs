@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Mapsmith desktop: fly around a GTA V map.
 
+mod keys;
 mod render;
 mod scene;
 mod stream;
@@ -19,17 +20,19 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-const HELP: &str = "mapsmith-app [FOLDER] [--at X,Y,Z] [--look YAW,PITCH] [--shot OUT.png]
+const HELP: &str = "mapsmith-app [FOLDER] [--at X,Y,Z] [--look YAW,PITCH] [--shot OUT.png] [--codewalker DLL]
 
 FOLDER is a GTA V folder, or any folder of map files such as FiveM resources.
 Drag to look, WASD to fly, Q and E for down and up, Shift for faster, scroll to change speed.
---shot saves one picture once everything has loaded, without opening a window.";
+--shot saves one picture once everything has loaded, without opening a window.
+--codewalker names CodeWalker.Core.dll, which newer versions of the game need for their keys.";
 
 struct Options {
     folder: Option<PathBuf>,
     at: Option<[f32; 3]>,
     look: [f32; 2],
     shot: Option<PathBuf>,
+    codewalker: Option<PathBuf>,
 }
 
 fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
@@ -39,13 +42,14 @@ fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None };
+    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None };
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() {
         match x.as_str() {
             "--at" => o.at = Some(numbers(a.next())?),
             "--look" => o.look = numbers(a.next())?,
             "--shot" => o.shot = Some(a.next().ok_or("--shot needs a file name")?.into()),
+            "--codewalker" => o.codewalker = Some(a.next().ok_or("--codewalker needs a file name")?.into()),
             _ if x.starts_with('-') => return Err(HELP.into()),
             _ => o.folder = Some(x.into()),
         }
@@ -53,8 +57,9 @@ fn options() -> Result<Options, String> {
     Ok(o)
 }
 
-fn open(folder: &Path, say: impl Fn(&str)) -> Result<stream::Library, String> {
-    let dir = GameDir::scan(folder, |f| say(&format!("Reading {f}"))).map_err(|e| format!("{}: {e}", folder.display()))?;
+fn open(folder: &Path, codewalker: Option<&Path>, say: impl Fn(&str)) -> Result<stream::Library, String> {
+    let keys = keys::get(folder, codewalker, &say)?;
+    let dir = GameDir::scan(folder, keys, |f| say(&format!("Reading {f}"))).map_err(|e| format!("{}: {e}", folder.display()))?;
     if dir.is_empty() {
         let why = dir.problems.first().map_or(String::new(), |p| format!(" ({} unreadable archives, such as {p})", dir.problems.len()));
         return Err(format!("no map files found in {}{why}", folder.display()));
@@ -99,7 +104,7 @@ fn camera(o: &Options, s: &Scene) -> Camera {
 
 /// Render until streaming settles, then save the picture.
 fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
-    let lib = open(folder, |s| eprintln!("{s}"))?;
+    let lib = open(folder, o.codewalker.as_deref(), |s| eprintln!("{s}"))?;
     lib.dir.problems.iter().chain(&lib.problems).take(20).for_each(|p| eprintln!("problem: {p}"));
     eprintln!("{} maps, {} types", lib.maps.len(), lib.archetypes.len());
     let (gpu, _) = Gpu::new(&wgpu::Instance::default(), None)?;
@@ -283,9 +288,9 @@ impl ApplicationHandler for App {
             Err(e) => return self.fail(el, e),
         }
         if let Some(tx) = self.tx.take() {
-            let folder = self.folder.clone();
+            let (folder, codewalker) = (self.folder.clone(), self.options.codewalker.clone());
             std::thread::spawn(move || {
-                let lib = open(&folder, |s| drop(tx.send(Progress::Step(s.to_string()))));
+                let lib = open(&folder, codewalker.as_deref(), |s| drop(tx.send(Progress::Step(s.to_string()))));
                 let _ = tx.send(Progress::Done(lib));
             });
         }

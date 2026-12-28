@@ -1,12 +1,14 @@
 //! Index of every asset in a game folder or a FiveM resources folder, loose or inside
 //! archives, with later content overriding earlier the way the game does it.
 
+use crate::crypto::Keys;
 use crate::hash::name_hash;
 use crate::rpf;
 use crate::Result;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -45,6 +47,7 @@ pub struct Asset {
 #[derive(Default)]
 pub struct GameDir {
     disks: Vec<PathBuf>,
+    keys: Option<Arc<Keys>>,
     assets: HashMap<(Kind, u32), Asset>,
     pub names: HashMap<u32, String>,
     /// Archives that couldn't be read, and why.
@@ -71,8 +74,13 @@ fn parse_dlclist(xml: &str) -> Vec<String> {
     xml.split("dlcpacks:/").skip(1).filter_map(|s| s.split(['/', '<']).next()).map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect()
 }
 
+fn list(p: &Path, keys: Option<&Keys>) -> Result<(Vec<rpf::File>, Vec<String>)> {
+    let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    rpf::list(&mut fs::File::open(p)?, &name, keys)
+}
+
 impl GameDir {
-    pub fn scan(root: &Path, mut progress: impl FnMut(&str)) -> Result<Self> {
+    pub fn scan(root: &Path, keys: Option<Arc<Keys>>, mut progress: impl FnMut(&str)) -> Result<Self> {
         let mut found = Vec::new();
         let mut stack = vec![root.to_path_buf()];
         while let Some(d) = stack.pop() {
@@ -92,17 +100,16 @@ impl GameDir {
         }
         let mut dlc = Vec::new();
         if let Some((_, p)) = found.iter().find(|f| f.0 == "update/update.rpf") {
-            if let Ok(mut f) = fs::File::open(p) {
-                if let Ok((files, _)) = rpf::list(&mut f) {
-                    if let Some(x) = files.iter().find(|x| x.path.eq_ignore_ascii_case("common/data/dlclist.xml")) {
-                        dlc = rpf::extract(&mut f, x).map(|b| parse_dlclist(&String::from_utf8_lossy(&b))).unwrap_or_default();
-                    }
+            if let Ok((files, _)) = list(p, keys.as_deref()) {
+                if let Some(x) = files.iter().find(|x| x.path.eq_ignore_ascii_case("common/data/dlclist.xml")) {
+                    let xml = fs::File::open(p).map_err(Into::into).and_then(|mut f| rpf::extract(&mut f, x, keys.as_deref()));
+                    dlc = xml.map(|b| parse_dlclist(&String::from_utf8_lossy(&b))).unwrap_or_default();
                 }
             }
         }
         found.sort_by_cached_key(|(rel, _)| (rank(rel, &dlc), rel.clone()));
 
-        let mut g = GameDir::default();
+        let mut g = GameDir { keys, ..Default::default() };
         for (rel, path) in found {
             let disk = g.disks.len();
             g.disks.push(path.clone());
@@ -111,8 +118,7 @@ impl GameDir {
                 continue;
             }
             progress(&rel);
-            let listed = fs::File::open(&path).map_err(Into::into).and_then(|mut f| rpf::list(&mut f));
-            match listed {
+            match list(&path, g.keys.as_deref()) {
                 Ok((files, bad)) => {
                     g.problems.extend(bad.into_iter().map(|b| format!("{rel}/{b}")));
                     for f in files {
@@ -150,7 +156,7 @@ impl GameDir {
     pub fn load(&self, a: &Asset) -> Result<Vec<u8>> {
         match &a.inside {
             None => Ok(fs::read(&self.disks[a.disk])?),
-            Some(f) => rpf::extract(&mut fs::File::open(&self.disks[a.disk])?, f),
+            Some(f) => rpf::extract(&mut fs::File::open(&self.disks[a.disk])?, f, self.keys.as_deref()),
         }
     }
     pub fn label(&self, h: u32) -> String {

@@ -7,3 +7,5 @@ edition.workspace = true
 miniz_oxide = "0.8"
 bcdec_rs = "0.2"
 serde_json = { version = "1", features = ["preserve_order"] }
+aes = "0.8"
+sha1 = "0.10"

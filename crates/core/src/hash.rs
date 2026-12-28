@@ -5,7 +5,10 @@ use std::sync::OnceLock;
 
 /// Hash the bytes as given. Metadata struct and field names are case sensitive.
 pub const fn joaat(s: &str) -> u32 {
-    let b = s.as_bytes();
+    joaat_bytes(s.as_bytes())
+}
+
+pub const fn joaat_bytes(b: &[u8]) -> u32 {
     let mut h = 0u32;
     let mut i = 0;
     while i < b.len() {

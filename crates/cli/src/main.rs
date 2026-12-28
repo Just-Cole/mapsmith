@@ -47,6 +47,10 @@ fn load(f: &str) -> Res<Resource> {
     Ok(Resource::parse(&b).map_err(|e| format!("{f}: {e}"))?)
 }
 
+fn file_name(f: &str) -> String {
+    Path::new(f).file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 fn ext(f: &str) -> String {
     Path::new(f).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
@@ -127,7 +131,7 @@ fn textures(f: &str, out: &str) -> Res<()> {
 }
 
 fn ls(f: &str) -> Res<()> {
-    let (files, problems) = rpf::list(&mut fs::File::open(f)?)?;
+    let (files, problems) = rpf::list(&mut fs::File::open(f)?, &file_name(f), None)?;
     files.iter().for_each(|x| println!("{}", x.path));
     problems.iter().for_each(|p| eprintln!("skipped {p}"));
     Ok(())
@@ -135,14 +139,14 @@ fn ls(f: &str) -> Res<()> {
 
 fn extract(f: &str, out: &str, text: &str) -> Res<()> {
     let mut r = fs::File::open(f)?;
-    let (files, mut problems) = rpf::list(&mut r)?;
+    let (files, mut problems) = rpf::list(&mut r, &file_name(f), None)?;
     let mut n = 0;
     for x in files.iter().filter(|x| x.path.contains(text)) {
         // A nested archive's contents go in a folder of the same name, so skip the archive itself.
         if files.iter().any(|y| y.path.starts_with(&format!("{}/", x.path))) {
             continue;
         }
-        match rpf::extract(&mut r, x) {
+        match rpf::extract(&mut r, x, None) {
             Ok(b) => {
                 let p = Path::new(out).join(&x.path);
                 fs::create_dir_all(p.parent().unwrap())?;

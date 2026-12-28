@@ -1,4 +1,4 @@
-use mapsmith_core::{drawable, hash::*, map, meta_write::build as meta_file, resource::Resource, rpf, texture};
+use mapsmith_core::{crypto::fake, drawable, hash::*, map, meta_write::build as meta_file, resource::Resource, rpf, texture};
 use std::io::Cursor;
 
 fn put(b: &mut [u8], at: usize, v: &[f32]) {
@@ -120,12 +120,46 @@ fn archives_round_trip_with_nesting() {
     ])
     .unwrap();
     let mut c = Cursor::new(outer);
-    let (files, problems) = rpf::list(&mut c).unwrap();
+    let (files, problems) = rpf::list(&mut c, "a.rpf", None).unwrap();
     assert!(problems.is_empty());
-    let mut get = |p: &str| rpf::extract(&mut c, files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("no {p}"))).unwrap();
+    let mut get = |p: &str| rpf::extract(&mut c, files.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("no {p}")), None).unwrap();
     assert_eq!(get("common/data/readme.txt"), text);
     assert_eq!(get("x64/tiny.dat"), [7]);
     assert_eq!(get("dlc.rpf/maps/a.ymap"), ymap());
+}
+
+/// Encrypt an archive's header the way the game does.
+fn lock(a: &mut [u8], kind: u32, crypt: impl Fn(&mut [u8])) {
+    let n = |o: usize| u32::from_le_bytes(a[o..o + 4].try_into().unwrap()) as usize;
+    let (toc, names) = (16 + n(4) * 16, n(8));
+    a[12..16].copy_from_slice(&kind.to_le_bytes());
+    crypt(&mut a[16..toc]);
+    crypt(&mut a[toc..toc + names]);
+}
+
+#[test]
+fn encrypted_archives_open_with_the_keys() {
+    let k = fake::keys();
+    let mut inner = rpf::build([("a.ymap".to_string(), ymap())]).unwrap();
+    let size = inner.len() as u32;
+    lock(&mut inner, 0x0FEF_FFFF, |b| fake::encrypt_ng(&k, b, "Inner.rpf", size));
+    // The name is part of the key, so an entry must keep the case it was locked with.
+    let mut outer = rpf::build([("inner.rpf".to_string(), inner), ("b.txt".to_string(), b"plain".to_vec())]).unwrap();
+    let at = outer.windows(9).position(|w| w == b"inner.rpf").unwrap();
+    outer[at] = b'I';
+    let mut locked_aes = outer.clone();
+    let size = outer.len() as u32;
+    lock(&mut outer, 0x0FEF_FFFF, |b| fake::encrypt_ng(&k, b, "x64a.rpf", size));
+    lock(&mut locked_aes, 0x0FFF_FFF9, |b| fake::encrypt_aes(&k, b));
+
+    for (name, a) in [("x64a.rpf", outer), ("anything.rpf", locked_aes)] {
+        let mut c = Cursor::new(a);
+        assert!(rpf::list(&mut c, name, None).is_err(), "must say it needs keys");
+        let (files, problems) = rpf::list(&mut c, name, Some(&k)).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let f = files.iter().find(|f| f.path == "Inner.rpf/a.ymap").unwrap();
+        assert_eq!(rpf::extract(&mut c, f, Some(&k)).unwrap(), ymap());
+    }
 }
 
 #[test]
@@ -133,7 +167,8 @@ fn archive_names_cannot_escape_the_output_folder() {
     let mut a = rpf::build([("ab".to_string(), vec![1])]).unwrap();
     let at = a.windows(3).position(|w| w == b"ab\0").unwrap();
     a[at..at + 2].copy_from_slice(b"..");
-    assert!(rpf::list(&mut Cursor::new(a)).is_err());
+    let (files, problems) = rpf::list(&mut Cursor::new(a), "a.rpf", None).unwrap();
+    assert!(files.is_empty() && problems.len() == 1);
 }
 
 /// Damaged downloads are common. Every one must be an error, never a crash.
@@ -170,8 +205,8 @@ fn damaged_files_never_panic() {
             a[i] = rnd() as u8;
         }
         let mut c = Cursor::new(a);
-        if let Ok((files, _)) = rpf::list(&mut c) {
-            files.iter().for_each(|f| drop(rpf::extract(&mut c, f)));
+        if let Ok((files, _)) = rpf::list(&mut c, "a.rpf", None) {
+            files.iter().for_each(|f| drop(rpf::extract(&mut c, f, None)));
         }
     }
 }

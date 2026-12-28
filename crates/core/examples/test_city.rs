@@ -108,7 +108,7 @@ fn main() {
     let (models, out) = (Path::new(&a[1]), Path::new(&a[2]));
     let tiles: usize = a.get(3).map_or(48, |t| t.parse().unwrap());
     fs::create_dir_all(out).unwrap();
-    let dir = GameDir::scan(models, |_| {}).unwrap();
+    let dir = GameDir::scan(models, None, |_| {}).unwrap();
     let mut files = dir.all(Kind::Ydr);
     files.sort_by_key(|f| f.name);
     let mut types = vec![];

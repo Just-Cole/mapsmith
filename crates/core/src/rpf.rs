@@ -1,6 +1,7 @@
-//! RPF7 archives. Reads and writes unencrypted ("OPEN") ones, which is what modding
-//! tools produce. The base game's own archives are encrypted and report that.
+//! RPF7 archives. Reads the base game's encrypted ones, given its keys, and the
+//! unencrypted ("OPEN") ones that modding tools produce. Writes only the latter.
 
+use crate::crypto::Keys;
 use crate::resource::{version_from_flags, RSC7};
 use crate::{Error, Result};
 use std::collections::BTreeMap;
@@ -8,6 +9,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 const MAGIC: u32 = 0x5250_4637;
 const OPEN: u32 = 0x4E45_504F;
+const AES: u32 = 0x0FFF_FFF9;
 const DIR: u32 = 0x7FFF_FF00;
 const BLOCK: u64 = 512;
 const MAX_NESTING: u32 = 8;
@@ -18,6 +20,25 @@ pub enum Kind {
     Resource { size: u32, sys_flags: u32, gfx_flags: u32 },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Cipher {
+    None,
+    Aes,
+    Ng,
+}
+
+impl Cipher {
+    fn decrypt(self, keys: Option<&Keys>, b: &mut [u8], name: &str, size: u32) -> Result<()> {
+        match (self, keys) {
+            (Cipher::None, _) => {}
+            (_, None) => return Err(Error::Unsupported("encrypted archives without the game's keys".into())),
+            (Cipher::Aes, Some(k)) => k.decrypt_aes(b),
+            (Cipher::Ng, Some(k)) => k.decrypt_ng(b, name, size),
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct File {
     /// Full path, including any archives it's nested in, with forward slashes.
@@ -25,14 +46,24 @@ pub struct File {
     pub kind: Kind,
     /// Byte position in the outermost archive.
     pub offset: u64,
+    /// How the archive holding it is encrypted.
+    cipher: Cipher,
 }
 
+impl File {
+    fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap()
+    }
+}
+
+/// `name` is the archive's own file name, which its encryption depends on.
 /// List every file, looking inside nested archives. Nested ones that can't be read
 /// are returned as problems, so one bad archive doesn't hide the rest.
-pub fn list<R: Read + Seek>(r: &mut R) -> Result<(Vec<File>, Vec<String>)> {
-    let (mut files, mut problems) = (vec![], vec![]);
-    scan(r, 0, "", 0, &mut files, &mut problems)?;
-    Ok((files, problems))
+pub fn list<R: Read + Seek>(r: &mut R, name: &str, keys: Option<&Keys>) -> Result<(Vec<File>, Vec<String>)> {
+    let size = r.seek(SeekFrom::End(0))?;
+    let mut s = Scan { r, keys, files: vec![], problems: vec![] };
+    s.archive(0, name, size as u32, "", 0)?;
+    Ok((s.files, s.problems))
 }
 
 fn read_at<R: Read + Seek>(r: &mut R, pos: u64, len: u64) -> Result<Vec<u8>> {
@@ -49,17 +80,30 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
-fn scan<R: Read + Seek>(r: &mut R, start: u64, base: &str, depth: u32, files: &mut Vec<File>, problems: &mut Vec<String>) -> Result<()> {
+struct Scan<'a, R> {
+    r: &'a mut R,
+    keys: Option<&'a Keys>,
+    files: Vec<File>,
+    problems: Vec<String>,
+}
+
+impl<R: Read + Seek> Scan<'_, R> {
+fn archive(&mut self, start: u64, own_name: &str, own_size: u32, base: &str, depth: u32) -> Result<()> {
+    let r = &mut *self.r;
     let h = read_at(r, start, 16)?;
     if u32_at(&h, 0) != MAGIC {
         return Err(Error::Format("not a GTA V archive (no RPF7 header)".into()));
     }
     let (count, names_len, enc) = (u32_at(&h, 4) as usize, u32_at(&h, 8) as u64, u32_at(&h, 12));
-    if enc != OPEN && enc != 0 {
-        return Err(Error::Unsupported("encrypted archives (the base game's own)".into()));
-    }
-    let toc = read_at(r, start + 16, count as u64 * 16)?;
-    let names = read_at(r, start + 16 + count as u64 * 16, names_len)?;
+    let cipher = match enc {
+        OPEN | 0 => Cipher::None,
+        AES => Cipher::Aes,
+        _ => Cipher::Ng,
+    };
+    let mut toc = read_at(r, start + 16, count as u64 * 16)?;
+    let mut names = read_at(r, start + 16 + count as u64 * 16, names_len)?;
+    cipher.decrypt(self.keys, &mut toc, own_name, own_size)?;
+    cipher.decrypt(self.keys, &mut names, own_name, own_size)?;
     let name = |o: usize| -> Result<String> {
         let s = names.get(o..).ok_or(Error::OutOfBounds("archive names"))?;
         let s = String::from_utf8_lossy(s.split(|c| *c == 0).next().unwrap_or(&[])).into_owned();
@@ -83,33 +127,42 @@ fn scan<R: Read + Seek>(r: &mut R, start: u64, base: &str, depth: u32, files: &m
         let n = u32_at(e, 12) as usize;
         for k in first..first.saturating_add(n) {
             let e = toc.get(k.saturating_mul(16)..).and_then(|s| s.get(..16)).ok_or(Error::OutOfBounds("archive entry"))?;
-            if u32_at(e, 4) == DIR {
-                let p = join(&path, &name(u32_at(e, 0) as usize)?);
+            let dir = u32_at(e, 4) == DIR;
+            let at = if dir { u32_at(e, 0) as usize } else { u16::from_le_bytes([e[0], e[1]]) as usize };
+            let own = match name(at) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.problems.push(format!("{path}: {e}"));
+                    continue;
+                }
+            };
+            let p = join(&path, &own);
+            if dir {
                 stack.push((k, p));
                 continue;
             }
-            let p = join(&path, &name(u16::from_le_bytes([e[0], e[1]]) as usize)?);
             let mut size = u32::from_le_bytes([e[2], e[3], e[4], 0]);
             let block = u32::from_le_bytes([e[5], e[6], e[7], 0]);
             let offset = start + (block & 0x7F_FFFF) as u64 * BLOCK;
             if block & 0x80_0000 != 0 {
                 if size == 0xFF_FFFF {
                     // Too big for 24 bits: the real size is scattered over the file's header.
-                    let b = read_at(r, offset, 16)?;
+                    let b = read_at(self.r, offset, 16)?;
                     size = u32::from_le_bytes([b[7], b[14], b[5], b[2]]);
                 }
-                files.push(File { path: p, kind: Kind::Resource { size, sys_flags: u32_at(e, 8), gfx_flags: u32_at(e, 12) }, offset });
+                self.files.push(File { path: p, kind: Kind::Resource { size, sys_flags: u32_at(e, 8), gfx_flags: u32_at(e, 12) }, offset, cipher });
                 continue;
             }
             if p.to_ascii_lowercase().ends_with(".rpf") && depth < MAX_NESTING {
-                if let Err(err) = scan(r, offset, &p, depth + 1, files, problems) {
-                    problems.push(format!("{p}: {err}"));
+                if let Err(err) = self.archive(offset, &own, if size == 0 { u32_at(e, 8) } else { size }, &p, depth + 1) {
+                    self.problems.push(format!("{p}: {err}"));
                 }
             }
-            files.push(File { path: p, kind: Kind::Binary { packed: size, size: u32_at(e, 8), encrypted: u32_at(e, 12) != 0 }, offset });
+            self.files.push(File { path: p, kind: Kind::Binary { packed: size, size: u32_at(e, 8), encrypted: u32_at(e, 12) != 0 }, offset, cipher });
         }
     }
     Ok(())
+}
 }
 
 fn join(a: &str, b: &str) -> String {
@@ -117,12 +170,18 @@ fn join(a: &str, b: &str) -> String {
 }
 
 /// Take a file out, in the form it would have loose on disk.
-pub fn extract<R: Read + Seek>(r: &mut R, f: &File) -> Result<Vec<u8>> {
+pub fn extract<R: Read + Seek>(r: &mut R, f: &File, keys: Option<&Keys>) -> Result<Vec<u8>> {
+    // OpenIV can mark files encrypted in an archive that isn't; those use the newer cipher too.
+    let cipher = if f.cipher == Cipher::Aes { Cipher::Aes } else { Cipher::Ng };
     match f.kind {
-        Kind::Binary { encrypted: true, .. } => Err(Error::Unsupported("encrypted files".into())),
-        Kind::Binary { packed: 0, size, .. } => read_at(r, f.offset, size as u64),
-        Kind::Binary { packed, size, .. } => {
-            let b = read_at(r, f.offset, packed as u64)?;
+        Kind::Binary { packed, size, encrypted } => {
+            let mut b = read_at(r, f.offset, if packed == 0 { size } else { packed } as u64)?;
+            if encrypted {
+                cipher.decrypt(keys, &mut b, f.name(), size)?;
+            }
+            if packed == 0 {
+                return Ok(b);
+            }
             miniz_oxide::inflate::decompress_to_vec_with_limit(&b, size as usize)
                 .map_err(|e| Error::Format(format!("could not decompress ({:?})", e.status)))
         }
@@ -130,6 +189,10 @@ pub fn extract<R: Read + Seek>(r: &mut R, f: &File) -> Result<Vec<u8>> {
             let mut b = read_at(r, f.offset, size as u64)?;
             if b.len() < 16 {
                 return Err(Error::OutOfBounds("resource"));
+            }
+            // Scripts are the only resources with encrypted contents.
+            if f.cipher != Cipher::None && f.path.to_ascii_lowercase().ends_with(".ysc") {
+                cipher.decrypt(keys, &mut b[16..], f.name(), size)?;
             }
             for (i, v) in [RSC7, version_from_flags(sys_flags, gfx_flags), sys_flags, gfx_flags].iter().enumerate() {
                 b[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
