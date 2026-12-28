@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mapsmith</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="bar" data-drag>
+  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path fill="#4d9a6a" d="M1 4l4.5 1v9L1 13zM10 4l5 1v9l-5-1z"/><path fill="#5fb37e" d="M5.5 5L10 4v9l-4.5 1z"/><path fill="#0e8ce8" d="M8 9L5.6 5.2a2.8 2.8 0 1 1 4.8 0z"/></svg>
+  <b data-drag>Mapsmith</b>
+  <div class="group">
+    <button data-do="open" title="Open a GTA V or map folder (Ctrl+O)">Open</button>
+    <button data-do="save" id="save" title="Save changed maps (Ctrl+S)">Save</button>
+    <button data-do="undo" id="undo" title="Undo (Ctrl+Z)">Undo</button>
+    <button data-do="redo" id="redo" title="Redo (Ctrl+Y)">Redo</button>
+  </div>
+  <span id="title" data-drag></span>
+  <button id="update" class="primary" hidden></button>
+  <div class="win"><button data-do="minimize" aria-label="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></button><button data-do="maximize" aria-label="Maximize"><svg viewBox="0 0 10 10"><path d="M.5.5h9v9h-9z"/></svg></button><button data-do="close" id="close" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></button></div>
+</header>
+
+<main id="work" hidden>
+  <aside id="left">
+    <nav role="tablist" id="tabs">
+      <button role="tab" data-tab="models">Models</button><button role="tab" data-tab="maps">Maps</button><button role="tab" data-tab="report">Report</button>
+    </nav>
+    <section data-panel="models">
+      <div class="field"><input id="q-models" type="search" placeholder="Search models, like prop_bench" spellcheck="false" aria-label="Search models"></div>
+      <p class="hint" id="models-hint"></p>
+      <div class="list" id="models"></div>
+    </section>
+    <section data-panel="maps" hidden>
+      <div class="field"><input id="new-name" placeholder="Name for a new map" spellcheck="false" aria-label="Name for a new map"><button id="new-map" class="primary">Add</button></div>
+      <div class="list" id="maps"></div>
+      <div id="in-map" hidden>
+        <div class="field"><input id="q-map" type="search" placeholder="Search this map" spellcheck="false" aria-label="Search this map"></div>
+        <div class="list" id="entities"></div>
+      </div>
+    </section>
+    <section data-panel="report" hidden><div class="list" id="report"></div></section>
+  </aside>
+  <div id="center">
+    <div id="tools">
+      <button data-tool="select" title="Select only (1)">Select</button><button data-tool="move" title="Move (2)">Move</button><button data-tool="rotate" title="Rotate (3)">Rotate</button>
+      <i></i>
+      <button data-do="snap" id="snap" title="Step by 0.25 m and 15° (X)">Snap</button>
+      <button data-do="ground" class="needs" title="Drop to the ground (G)">Drop</button>
+      <button data-do="duplicate" class="needs" title="Duplicate (Ctrl+D)">Duplicate</button>
+      <button data-do="delete" class="needs" title="Delete (Del)">Delete</button>
+      <button data-do="focus" class="needs" title="Look at it (F)">Focus</button>
+      <span></span>
+      <input id="goto" placeholder="Go to x, y, z" spellcheck="false" aria-label="Go to a position">
+    </div>
+    <div id="view"></div>
+  </div>
+  <aside id="right"><div id="inspector"></div></aside>
+</main>
+
+<main id="welcome">
+  <div>
+    <h1 id="welcome-title">Open a map</h1>
+    <p id="welcome-text">Choose your GTA V Legacy folder to see the whole map, or a FiveM resource folder to work on just that.</p>
+    <button data-do="open" class="primary" id="welcome-open">Choose a folder</button>
+    <div id="recent"></div>
+  </div>
+</main>
+
+<footer><span id="note" role="status"></span><span id="stats"></span></footer>
+<div id="modal" hidden><div role="dialog" aria-modal="true" aria-labelledby="modal-text"><p id="modal-text"></p><div id="modal-buttons"></div></div></div>
+<script src="app.js"></script>
+</body>
+</html>

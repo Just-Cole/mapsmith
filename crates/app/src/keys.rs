@@ -9,8 +9,7 @@ const NEED_CODEWALKER: &str = "This version of GTA5.exe keeps only part of its a
 The rest can come from your copy of CodeWalker. Choose CodeWalker.Core.dll in your CodeWalker folder. You only need to do this once.";
 
 fn saved() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
-    Some(base.join("Mapsmith").join("keys.bin"))
+    Some(crate::settings::folder()?.join("keys.bin"))
 }
 
 /// The game's program in this folder, whatever case its name is in.

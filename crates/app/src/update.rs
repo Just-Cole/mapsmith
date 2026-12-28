@@ -18,6 +18,7 @@ pub const IS_RELEASE: bool = option_env!("MAPSMITH_RELEASE").is_some();
 const RELEASES: &str = "https://github.com/Just-Cole/mapsmith/releases";
 const MAX_SIZE: u64 = 200 << 20;
 
+#[derive(Clone)]
 pub struct Update {
     pub version: String,
     sha256: String,
@@ -92,33 +93,6 @@ pub fn tidy() {
     if let Ok(me) = std::env::current_exe() {
         let _ = fs::remove_file(beside(&me, ".old"));
     }
-}
-
-/// Offer an update at launch. Returns true when the new version has been started instead.
-/// Being offline, or GitHub being down, is never a reason to bother anyone.
-#[cfg(windows)]
-pub fn offer() -> bool {
-    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-    let Ok(Some(u)) = check() else { return false };
-    let yes = MessageDialog::new()
-        .set_title("Mapsmith")
-        .set_description(format!("Mapsmith {} is out. You have {VERSION}.\n\nUpdate now? It takes a few seconds and then opens again.", u.version))
-        .set_buttons(MessageButtons::YesNo)
-        .show();
-    if yes != MessageDialogResult::Yes {
-        return false;
-    }
-    match install(&u).and_then(|me| std::process::Command::new(me).args(std::env::args_os().skip(1)).spawn().map_err(|e| e.to_string())) {
-        Ok(_) => true,
-        Err(e) => {
-            MessageDialog::new().set_title("Mapsmith").set_description(format!("The update didn't work: {e}\n\nYou can carry on with this version.")).set_level(MessageLevel::Warning).show();
-            false
-        }
-    }
-}
-#[cfg(not(windows))]
-pub fn offer() -> bool {
-    false
 }
 
 #[cfg(test)]

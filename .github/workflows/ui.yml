@@ -1,0 +1,28 @@
+name: windows interface
+on:
+  push:
+    branches: [ui-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  ui:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked -p mapsmith-app
+      # Models to look at come from another public repo at test time, so none are kept here.
+      - run: |
+          git clone --depth 1 https://github.com/Vanta-Core-FiveM/vanta-interior models
+          cargo run --release --locked -p mapsmith-core --example test_city models/stream city 32
+      - run: ./tests/windows-ui.ps1 -Exe target/release/mapsmith-app.exe -City city -Out shots
+        shell: pwsh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots

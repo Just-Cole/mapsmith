@@ -33,6 +33,7 @@ struct Node {
     source: (u32, u32),
     entity: Entity,
     children: Vec<usize>,
+    parent: Option<usize>,
 }
 
 #[derive(Default)]
@@ -107,7 +108,7 @@ impl World {
         let mut start = HashMap::new();
         for (name, m) in &self.loaded {
             start.insert(*name, self.nodes.len());
-            self.nodes.extend(m.entities.iter().enumerate().map(|(i, e)| Node { source: (*name, i as u32), entity: e.clone(), children: vec![] }));
+            self.nodes.extend(m.entities.iter().enumerate().map(|(i, e)| Node { source: (*name, i as u32), entity: e.clone(), children: vec![], parent: None }));
         }
         for (name, m) in &self.loaded {
             let base = start[name];
@@ -124,7 +125,10 @@ impl World {
                     _ => None,
                 };
                 match parent {
-                    Some(p) => self.nodes[p].children.push(base + i),
+                    Some(p) => {
+                        self.nodes[p].children.push(base + i);
+                        self.nodes[base + i].parent = Some(p);
+                    }
                     None => self.roots.push(base + i),
                 }
             }
@@ -134,6 +138,20 @@ impl World {
 
     pub fn map(&self, name: u32) -> Option<&Arc<Ymap>> {
         self.loaded.get(&name)
+    }
+
+    /// The stand-in an entity belongs to.
+    pub fn parent_of(&mut self, (map, index): (u32, u32)) -> Option<(u32, u32)> {
+        if self.stale {
+            self.link();
+        }
+        let n = self.nodes.get(self.start.get(&map)? + index as usize)?;
+        n.parent.map(|p| self.nodes[p].source)
+    }
+
+    /// Names of the maps loaded now.
+    pub fn loaded(&self) -> impl Iterator<Item = (u32, &Arc<Ymap>)> {
+        self.loaded.iter().map(|(k, v)| (*k, v))
     }
 
     /// Change one entity where it stands, without joining the whole map up again. Fine for

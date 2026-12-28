@@ -1,22 +1,29 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Mapsmith desktop: fly around a GTA V map.
 
+mod editor;
+mod gizmo;
 mod keys;
 mod render;
 mod scene;
+mod settings;
+#[cfg(windows)]
+mod shell;
 mod stream;
 mod update;
 
 use mapsmith_core::gamedir::GameDir;
-use render::{Camera, Gpu, Renderer, Stats};
+use editor::{Ask, Editor};
+use render::{Camera, Gpu, Renderer};
 use scene::Scene;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use serde_json::{json, Value};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -24,9 +31,9 @@ use winit::window::{Window, WindowId};
 const HELP: &str = "mapsmith-app [FOLDER] [--at X,Y,Z] [--look YAW,PITCH] [--shot OUT.png] [--codewalker DLL]
 
 FOLDER is a GTA V folder, or any folder of map files such as FiveM resources.
-Drag to look, WASD to fly, Q and E for down and up, Shift for faster, scroll to change speed.
 --shot saves one picture once everything has loaded, without opening a window.
 --codewalker names CodeWalker.Core.dll, which newer versions of the game need for their keys.
+--script runs a file of editor commands, one JSON object a line, before the picture is taken.
 --no-update skips the update check. --update installs any update and exits. --version says which this is.";
 
 struct Options {
@@ -36,6 +43,7 @@ struct Options {
     shot: Option<PathBuf>,
     codewalker: Option<PathBuf>,
     no_update: bool,
+    script: Option<PathBuf>,
 }
 
 fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
@@ -45,13 +53,14 @@ fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None, no_update: false };
+    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None, no_update: false, script: None };
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() {
         match x.as_str() {
             "--at" => o.at = Some(numbers(a.next())?),
             "--look" => o.look = numbers(a.next())?,
             "--shot" => o.shot = Some(a.next().ok_or("--shot needs a file name")?.into()),
+            "--script" => o.script = Some(a.next().ok_or("--script needs a file name")?.into()),
             "--no-update" => o.no_update = true,
             "--codewalker" => o.codewalker = Some(a.next().ok_or("--codewalker needs a file name")?.into()),
             _ if x.starts_with('-') => return Err(HELP.into()),
@@ -103,31 +112,19 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    #[allow(unused_mut)]
-    let mut o = options()?;
-    if update::IS_RELEASE && !o.no_update && o.shot.is_none() {
-        update::tidy();
-        if update::offer() {
-            return Ok(());
-        }
-    }
-    #[cfg(windows)]
-    if o.folder.is_none() {
-        o.folder = rfd::FileDialog::new().set_title("Choose your GTA V folder, or a folder of map files").pick_folder();
-        if o.folder.is_none() {
-            return Ok(());
-        }
-    }
-    let folder = o.folder.clone().ok_or(HELP)?;
+    let o = options()?;
     if let Some(out) = o.shot.clone() {
-        return shot(&folder, &o, &out);
+        return shot(o.folder.as_deref().ok_or(HELP)?, &o, &out);
     }
+    if cfg!(not(windows)) && o.folder.is_none() {
+        return Err(HELP.into());
+    }
+    update::tidy();
     let events = EventLoop::new().map_err(|e| e.to_string())?;
     events.set_control_flow(ControlFlow::Poll);
-    let (tx, loading) = channel();
-    let mut app = App { options: o, tx: Some(tx), folder, loading, view: None, scene: None, cam: Camera { eye: [0.0; 3], yaw: 0.0, pitch: 0.0 }, speed: 40.0, keys: HashSet::new(), dragging: false, last: Instant::now(), shown: Instant::now(), frames: 0, error: None };
+    let mut app = App::new(o);
     events.run_app(&mut app).map_err(|e| e.to_string())?;
-    app.error.map_or(Ok(()), Err)
+    app.fatal.map_or(Ok(()), Err)
 }
 
 fn camera(o: &Options, s: &Scene) -> Camera {
@@ -143,9 +140,10 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
     eprintln!("graphics: {}", gpu.adapter_name);
     let (w, h) = (1280u32, 720u32);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut scene = Scene::new(lib, gpu.bc);
+    let scene = Scene::new(lib, gpu.bc);
     let mut r = Renderer::new(gpu, format);
     let cam = camera(o, &scene);
+    let mut ed = Editor::new(scene, cam, folder, None);
     let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     let target = r.gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -159,26 +157,62 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
     });
     let view = target.create_view(&Default::default());
     let start = Instant::now();
-    let (mut quiet, mut stats, mut cost);
-    quiet = 0;
-    loop {
-        let t = Instant::now();
-        stats = scene.draw(&mut r, &view, (w, h), &cam, &[]);
-        cost = t.elapsed();
-        r.gpu.device.poll(wgpu::Maintain::Wait);
-        quiet = if scene.waiting == 0 { quiet + 1 } else { 0 };
-        if quiet > 2 {
-            break;
+    let mut settle = |ed: &mut Editor| -> Result<std::time::Duration, String> {
+        let (mut quiet, begun) = (0, Instant::now());
+        loop {
+            let t = Instant::now();
+            let overlay = ed.overlay();
+            ed.stats = ed.scene.draw(&mut r, &view, (w, h), &ed.cam, &overlay);
+            let cost = t.elapsed();
+            r.gpu.device.poll(wgpu::Maintain::Wait);
+            quiet = if ed.scene.waiting == 0 { quiet + 1 } else { 0 };
+            if quiet > 2 {
+                return Ok(cost);
+            }
+            if begun.elapsed().as_secs() > 120 {
+                return Err(format!("still waiting for {} files after two minutes", ed.scene.waiting));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        if start.elapsed().as_secs() > 120 {
-            return Err(format!("still waiting for {} files after two minutes", scene.waiting));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    };
+    let cost = settle(&mut ed)?;
     eprintln!(
         "loaded in {:.2?}: {} objects, {} triangles, {} draws, {} MB, last frame's CPU work {:.2?}",
-        start.elapsed(), stats.objects, stats.triangles, stats.draws, scene.memory() >> 20, cost
+        start.elapsed(), ed.stats.objects, ed.stats.triangles, ed.stats.draws, ed.scene.memory() >> 20, cost
     );
+    if let Some(f) = &o.script {
+        let aspect = w as f32 / h as f32;
+        for line in std::fs::read_to_string(f).map_err(|e| e.to_string())?.lines().filter(|l| !l.trim().is_empty()) {
+            let m: Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+            let at = |k: &str| -> [f32; 2] { std::array::from_fn(|i| m[k][i].as_f64().unwrap_or(0.5) as f32) };
+            match m["do"].as_str().unwrap_or("") {
+                "save_to" => ed.save_to = m["path"].as_str().map(PathBuf::from),
+                "click" => ed.click(at("at")[0], at("at")[1], aspect),
+                // Pull a handle from one point to another, given as offsets from the object.
+                "drag" => {
+                    let p: Vec<f32> = ed.state()["selected"]["position"].as_array().ok_or("nothing selected to drag")?.iter().map(|v| v.as_f64().unwrap() as f32).collect();
+                    let off = |k: &str| editor::on_screen(&ed.cam, std::array::from_fn(|i| p[i] + m[k][i].as_f64().unwrap_or(0.0) as f32), aspect);
+                    let (a, b) = (off("from"), off("to"));
+                    if !ed.press(a.0, a.1, aspect) {
+                        return Err("the drag missed the handles".into());
+                    }
+                    ed.moved((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, aspect);
+                    ed.moved(b.0, b.1, aspect);
+                    ed.release();
+                }
+                _ => {
+                    ed.run(&m);
+                }
+            }
+            settle(&mut ed)?;
+            let s = ed.state();
+            let short: String = m.to_string().chars().take(90).collect();
+            println!("{short}\n  selected {}  note {}", s["selected"].as_object().map_or("nothing".into(), |o| format!("{} {} {} in {}", o["name"], o["position"], o["rotation"], o["mapName"])), s["note"]["text"]);
+        }
+        println!("{}", ed.state());
+    }
+    drop(settle);
+    let scene = &ed.scene;
     scene.missing.iter().take(30).for_each(|(t, a)| eprintln!("missing texture {t}, wanted by {}", scene.lib.dir.label(*a)));
     scene.failures.iter().for_each(|(why, n)| eprintln!("{n} failed: {why}"));
 
@@ -208,28 +242,70 @@ struct View {
 
 enum Progress {
     Step(String),
-    Done(Result<stream::Library, String>),
+    Done(PathBuf, Box<Result<stream::Library, String>>),
+    /// A newer version is out.
+    Update(update::Update),
+    Updated(Result<PathBuf, String>),
+}
+
+/// What to do once the person has answered a question about unsaved changes.
+#[derive(Clone, PartialEq)]
+enum Next {
+    Close,
+    Open(Option<PathBuf>),
+    Update,
 }
 
 struct App {
     options: Options,
-    folder: PathBuf,
-    tx: Option<std::sync::mpsc::Sender<Progress>>,
-    loading: Receiver<Progress>,
+    settings: settings::Settings,
+    tx: Sender<Progress>,
+    rx: Receiver<Progress>,
+    #[cfg(windows)]
+    shell: Option<shell::Shell>,
     view: Option<View>,
-    scene: Option<Scene>,
-    cam: Camera,
+    editor: Option<Editor>,
+    folder: String,
+    loading: Option<String>,
+    error: Option<String>,
+    update: Option<update::Update>,
+    updating: bool,
+    asking: Option<Next>,
     speed: f32,
     keys: HashSet<KeyCode>,
-    dragging: bool,
+    /// Where the pointer is in the view, in pixels.
+    pointer: (f32, f32),
+    /// Buttons held: a left press that might become a click, and a look in progress.
+    pressed: Option<(f32, f32)>,
+    grabbed: bool,
+    looking: bool,
     last: Instant,
-    shown: Instant,
+    told: Instant,
     frames: u32,
-    error: Option<String>,
+    fps: u32,
+    fatal: Option<String>,
 }
 
 impl App {
+    fn new(options: Options) -> Self {
+        let (tx, rx) = channel();
+        App {
+            options, settings: settings::Settings::load(), tx, rx,
+            #[cfg(windows)]
+            shell: None,
+            view: None, editor: None, folder: String::new(), loading: None, error: None, update: None, updating: false, asking: None, speed: 40.0,
+            keys: HashSet::new(), pointer: (0.0, 0.0), pressed: None, grabbed: false, looking: false, last: Instant::now(), told: Instant::now(), frames: 0, fps: 0, fatal: None,
+        }
+    }
+
     fn create(&mut self, el: &ActiveEventLoop) -> Result<View, String> {
+        #[cfg(windows)]
+        let window = {
+            let (shell, view) = shell::Shell::new(el)?;
+            self.shell = Some(shell);
+            Arc::new(view)
+        };
+        #[cfg(not(windows))]
         let window = Arc::new(el.create_window(Window::default_attributes().with_title("Mapsmith").with_inner_size(winit::dpi::LogicalSize::new(1280, 720))).map_err(|e| e.to_string())?);
         let instance = wgpu::Instance::default();
         let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
@@ -243,31 +319,203 @@ impl App {
         Ok(View { renderer: Renderer::new(gpu, config.format), window, surface, config })
     }
 
-    fn frame(&mut self) -> Result<(), String> {
-        let Some(v) = &mut self.view else { return Ok(()) };
-        while let Ok(p) = self.loading.try_recv() {
+    fn load(&mut self, folder: PathBuf) {
+        // The old map goes first, so there's never two in memory.
+        self.editor = None;
+        self.error = None;
+        self.folder = folder.display().to_string();
+        self.loading = Some("Looking through the folder".into());
+        let (tx, codewalker) = (self.tx.clone(), self.options.codewalker.clone());
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(|| open(&folder, codewalker.as_deref(), |s| drop(tx.send(Progress::Step(s.to_string()))))).unwrap_or_else(|_| Err("Something in that folder crashed the reader".into()));
+            let _ = tx.send(Progress::Done(folder, Box::new(r)));
+        });
+    }
+
+    fn receive(&mut self, el: &ActiveEventLoop) {
+        while let Ok(p) = self.rx.try_recv() {
             match p {
-                Progress::Step(s) => v.window.set_title(&format!("Mapsmith: {s}")),
-                Progress::Done(lib) => {
-                    let s = Scene::new(lib?, v.renderer.gpu.bc);
-                    self.cam = camera(&self.options, &s);
-                    self.scene = Some(s);
+                Progress::Step(s) => self.loading = Some(s),
+                Progress::Done(folder, r) => {
+                    self.loading = None;
+                    match (*r, &self.view) {
+                        (Ok(lib), Some(v)) => {
+                            let scene = Scene::new(lib, v.renderer.gpu.bc);
+                            let cam = camera(&self.options, &scene);
+                            self.settings.opened(folder.display().to_string());
+                            self.editor = Some(Editor::new(scene, cam, &folder, self.settings.save_to.clone()));
+                            self.run(el, &json!({ "do": "find", "in": "models", "text": "" }));
+                        }
+                        (Err(e), _) => self.error = Some(e),
+                        _ => {}
+                    }
+                }
+                Progress::Update(u) => self.update = Some(u),
+                Progress::Updated(r) => {
+                    self.updating = false;
+                    let start = r.and_then(|me| std::process::Command::new(me).args(std::env::args_os().skip(1)).spawn().map_err(|e| e.to_string()));
+                    match start {
+                        Ok(_) => el.exit(),
+                        Err(e) => self.trouble(format!("The update didn't work: {e}")),
+                    }
                 }
             }
         }
-        let dt = self.last.elapsed().as_secs_f32().min(0.1);
-        self.last = Instant::now();
+    }
+
+    fn trouble(&mut self, s: String) {
+        match &mut self.editor {
+            Some(e) => e.report(s),
+            None => self.error = Some(s),
+        }
+    }
+
+    fn save(&mut self) -> bool {
+        let Some(e) = &mut self.editor else { return true };
+        let r = e.save();
+        self.after(r)
+    }
+    /// Deal with what a save needs. True when it's all done.
+    fn after(&mut self, r: Result<Vec<Ask>, String>) -> bool {
+        let asks = match r {
+            Ok(a) => a,
+            Err(e) => {
+                self.trouble(e);
+                return false;
+            }
+        };
+        if asks.is_empty() {
+            return true;
+        }
+        let Some(folder) = choose("Where should edited maps go? Pick or make a FiveM resource folder.") else { return false };
+        let Some(e) = &mut self.editor else { return false };
+        e.save_to = Some(folder.clone());
+        match e.save() {
+            Ok(_) => {
+                self.settings.save_to = Some(folder);
+                self.settings.save();
+                true
+            }
+            Err(e) => {
+                self.trouble(e);
+                false
+            }
+        }
+    }
+
+    /// Do something that ends the current session, asking first if there's unsaved work.
+    fn leave(&mut self, el: &ActiveEventLoop, next: Next) {
+        if self.editor.as_ref().is_some_and(Editor::dirty) && cfg!(windows) {
+            self.asking = Some(next);
+        } else {
+            self.go(el, next);
+        }
+    }
+    fn go(&mut self, el: &ActiveEventLoop, next: Next) {
+        match next {
+            Next::Close => el.exit(),
+            Next::Open(p) => {
+                if let Some(p) = p.or_else(|| choose("Choose your GTA V folder, or a folder of map files")) {
+                    self.load(p);
+                }
+            }
+            Next::Update => {
+                if let Some(u) = self.update.as_ref().filter(|_| !self.updating) {
+                    let (tx, u) = (self.tx.clone(), u.clone());
+                    self.updating = true;
+                    std::thread::spawn(move || drop(tx.send(Progress::Updated(update::install(&u)))));
+                }
+            }
+        }
+    }
+
+    /// Carry out one command from the page or keyboard.
+    fn run(&mut self, el: &ActiveEventLoop, m: &Value) {
+        match m["do"].as_str().unwrap_or("") {
+            "close" => self.leave(el, Next::Close),
+            "open" => self.leave(el, Next::Open(m["path"].as_str().map(PathBuf::from))),
+            "update" => self.leave(el, Next::Update),
+            "save" => drop(self.save()),
+            "answer_save" => {
+                if let Some(n) = self.asking.take() {
+                    if self.save() {
+                        self.go(el, n);
+                    }
+                }
+            }
+            "answer_discard" => {
+                if let Some(n) = self.asking.take() {
+                    if matches!(n, Next::Open(None)) {
+                        // They may still back out of the folder window, so keep the work until then.
+                        if let Some(p) = choose("Choose your GTA V folder, or a folder of map files") {
+                            self.load(p);
+                        }
+                    } else {
+                        self.go(el, n);
+                    }
+                }
+            }
+            "answer_cancel" => self.asking = None,
+            #[cfg(windows)]
+            w @ ("ready" | "viewport" | "minimize" | "maximize" | "drag" | "resize") => {
+                let (Some(s), Some(v)) = (&mut self.shell, &self.view) else { return };
+                match w {
+                    "ready" => s.forget(),
+                    "viewport" => s.arrange(&v.window, m),
+                    "minimize" => s.window.set_minimized(true),
+                    "maximize" => s.window.set_maximized(!s.window.is_maximized()),
+                    "drag" => drop(s.window.drag_window()),
+                    _ => s.resize(m["edge"].as_str().unwrap_or("")),
+                }
+            }
+            _ => {
+                if let Some(e) = &mut self.editor {
+                    e.run(m);
+                }
+            }
+        }
+    }
+
+    fn state(&self) -> Value {
+        #[cfg(windows)]
+        let maximized = self.shell.as_ref().is_some_and(|s| s.window.is_maximized());
+        #[cfg(not(windows))]
+        let maximized = false;
+        json!({
+            "version": update::VERSION, "folder": self.folder, "loading": self.loading, "error": self.error, "recent": self.settings.recent,
+            "update": self.update.as_ref().map(|u| &u.version), "updating": self.updating, "fps": self.fps, "maximized": maximized,
+            "graphics": self.view.as_ref().map(|v| &v.renderer.gpu.adapter_name),
+            "confirm": self.asking.as_ref().map(|_| json!({ "text": "Some maps have changes you haven't saved.", "buttons": [["Save", "answer_save"], ["Don't save", "answer_discard"], ["Cancel", "answer_cancel"]] })),
+            "map": self.editor.as_ref().map(Editor::state),
+        })
+    }
+
+    fn fly(&mut self, dt: f32) {
+        let Some(e) = &mut self.editor else { return };
         let on = |k: &[KeyCode]| k.iter().any(|k| self.keys.contains(k)) as i32 as f32;
-        let (f, r, _) = self.cam.axes();
+        if on(&[KeyCode::ControlLeft, KeyCode::ControlRight]) > 0.0 {
+            return;
+        }
+        let (f, r, _) = e.cam.axes();
         let fly = on(&[KeyCode::KeyW, KeyCode::ArrowUp]) - on(&[KeyCode::KeyS, KeyCode::ArrowDown]);
         let side = on(&[KeyCode::KeyD, KeyCode::ArrowRight]) - on(&[KeyCode::KeyA, KeyCode::ArrowLeft]);
         let lift = on(&[KeyCode::KeyE]) - on(&[KeyCode::KeyQ]);
         let step = self.speed * dt * if on(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]) > 0.0 { 5.0 } else { 1.0 };
         for i in 0..3 {
-            self.cam.eye[i] += (f[i] * fly + r[i] * side + if i == 2 { lift } else { 0.0 }) * step;
+            e.cam.eye[i] += (f[i] * fly + r[i] * side + if i == 2 { lift } else { 0.0 }) * step;
         }
-        if v.config.width == 0 || v.window.is_minimized() == Some(true) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    fn frame(&mut self) -> Result<(), String> {
+        let dt = self.last.elapsed().as_secs_f32().min(0.1);
+        self.last = Instant::now();
+        self.fly(dt);
+        let Some(v) = &mut self.view else { return Ok(()) };
+        let hidden = v.window.is_visible() == Some(false) || v.window.is_minimized() == Some(true);
+        #[cfg(windows)]
+        let hidden = hidden || self.shell.as_ref().is_some_and(|s| s.window.is_minimized() == Some(true));
+        if hidden || v.config.width == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
             return Ok(());
         }
         let out = match v.surface.get_current_texture() {
@@ -280,34 +528,77 @@ impl App {
         };
         let view = out.texture.create_view(&Default::default());
         let size = (v.config.width, v.config.height);
-        let stats = match &mut self.scene {
-            Some(s) => s.draw(&mut v.renderer, &view, size, &self.cam, &[]),
-            None => {
-                v.renderer.draw(&view, size, &self.cam, &[], &[], 0.0);
-                Stats::default()
+        match &mut self.editor {
+            Some(e) => {
+                let overlay = e.overlay();
+                e.stats = e.scene.draw(&mut v.renderer, &view, size, &e.cam, &overlay);
             }
-        };
+            None => drop(v.renderer.draw(&view, size, &Camera { eye: [0.0; 3], yaw: 0.0, pitch: 0.0 }, &[], &[], 0.0)),
+        }
         out.present();
         self.frames += 1;
-        let t = self.shown.elapsed().as_secs_f32();
-        if let Some(s) = self.scene.as_ref().filter(|_| t > 0.5) {
-            let e = self.cam.eye;
-            let locked = s.lib.dir.problems.len();
-            v.window.set_title(&format!(
-                "Mapsmith   {:.0} fps   {:.1}, {:.1}, {:.1}   {} objects, {:.1}M triangles   {} MB{}{}",
-                self.frames as f32 / t, e[0], e[1], e[2], stats.objects, stats.triangles as f32 / 1e6, s.memory() >> 20,
-                if s.waiting > 0 { format!("   loading {}", s.waiting) } else { String::new() },
-                if locked > 0 { format!("   {locked} archives unreadable") } else { String::new() }
-            ));
-            self.frames = 0;
-            self.shown = Instant::now();
-        }
         Ok(())
     }
 
-    fn fail(&mut self, el: &ActiveEventLoop, e: String) {
-        self.error = Some(e);
-        el.exit();
+    /// Tell the page, or the title bar where there's no page, how things are.
+    fn tell(&mut self) {
+        let t = self.told.elapsed().as_secs_f32();
+        if t < 0.1 {
+            return;
+        }
+        // Average over about half a second.
+        self.fps = (self.fps as f32 * 0.8 + self.frames as f32 / t * 0.2).round() as u32;
+        self.frames = 0;
+        self.told = Instant::now();
+        let state = self.state();
+        #[cfg(windows)]
+        if let Some(s) = &mut self.shell {
+            s.show(&state);
+        }
+        #[cfg(not(windows))]
+        if let Some(v) = &self.view {
+            let m = &state["map"];
+            v.window.set_title(&format!("Mapsmith   {} fps   {}   {}", self.fps, m["eye"], state["loading"].as_str().or(state["error"].as_str()).or(m["note"]["text"].as_str()).unwrap_or("")));
+        }
+    }
+
+    fn spot(&self) -> (f32, f32, f32) {
+        let (w, h) = self.view.as_ref().map_or((1.0, 1.0), |v| (v.config.width.max(1) as f32, v.config.height.max(1) as f32));
+        (self.pointer.0 / w, self.pointer.1 / h, w / h)
+    }
+
+    fn key(&mut self, el: &ActiveEventLoop, k: KeyCode) {
+        let ctrl = self.keys.contains(&KeyCode::ControlLeft) || self.keys.contains(&KeyCode::ControlRight);
+        let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
+        let name = match (ctrl, k) {
+            (true, KeyCode::KeyZ) if shift => "redo",
+            (true, KeyCode::KeyZ) => "undo",
+            (true, KeyCode::KeyY) => "redo",
+            (true, KeyCode::KeyS) => "save",
+            (true, KeyCode::KeyD) => "duplicate",
+            (true, KeyCode::KeyO) => "open",
+            (false, KeyCode::Delete) => "delete",
+            (false, KeyCode::Escape) => "cancel",
+            (false, KeyCode::KeyF) => "focus",
+            (false, KeyCode::KeyG) => "ground",
+            (false, KeyCode::KeyX) => "snap",
+            (false, KeyCode::Digit1) => return self.run(el, &json!({ "do": "tool", "tool": "select" })),
+            (false, KeyCode::Digit2) => return self.run(el, &json!({ "do": "tool", "tool": "move" })),
+            (false, KeyCode::Digit3) => return self.run(el, &json!({ "do": "tool", "tool": "rotate" })),
+            _ => return,
+        };
+        self.run(el, &json!({ "do": name }));
+    }
+}
+
+/// A folder window. None if it's closed without choosing.
+fn choose(title: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    return rfd::FileDialog::new().set_title(title).pick_folder();
+    #[cfg(not(windows))]
+    {
+        eprintln!("{title}");
+        None
     }
 }
 
@@ -318,20 +609,32 @@ impl ApplicationHandler for App {
         }
         match self.create(el) {
             Ok(v) => self.view = Some(v),
-            Err(e) => return self.fail(el, e),
+            Err(e) => {
+                self.fatal = Some(e);
+                return el.exit();
+            }
         }
-        if let Some(tx) = self.tx.take() {
-            let (folder, codewalker) = (self.folder.clone(), self.options.codewalker.clone());
+        if let Some(f) = self.options.folder.clone() {
+            self.load(f);
+        }
+        if update::IS_RELEASE && !self.options.no_update {
+            let tx = self.tx.clone();
             std::thread::spawn(move || {
-                let lib = open(&folder, codewalker.as_deref(), |s| drop(tx.send(Progress::Step(s.to_string()))));
-                let _ = tx.send(Progress::Done(lib));
+                if let Ok(Some(u)) = update::check() {
+                    let _ = tx.send(Progress::Update(u));
+                }
             });
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        if matches!(e, WindowEvent::CloseRequested) {
+            return self.leave(el, Next::Close);
+        }
+        if self.view.as_ref().is_none_or(|v| v.window.id() != id) {
+            return;
+        }
         match e {
-            WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(s) => {
                 if let Some(v) = self.view.as_mut().filter(|_| s.width > 0 && s.height > 0) {
                     (v.config.width, v.config.height) = (s.width, s.height);
@@ -340,14 +643,62 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(k) = event.physical_key {
-                    if event.state == ElementState::Pressed { self.keys.insert(k) } else { self.keys.remove(&k) };
+                    if event.state == ElementState::Released {
+                        self.keys.remove(&k);
+                    } else if self.keys.insert(k) || !event.repeat {
+                        self.key(el, k);
+                    }
                 }
             }
             WindowEvent::Focused(false) => {
                 self.keys.clear();
-                self.dragging = false;
+                self.looking = false;
             }
-            WindowEvent::MouseInput { state, button: MouseButton::Left | MouseButton::Right, .. } => self.dragging = state == ElementState::Pressed,
+            WindowEvent::CursorMoved { position, .. } => {
+                let now = (position.x as f32, position.y as f32);
+                let (dx, dy) = (now.0 - self.pointer.0, now.1 - self.pointer.1);
+                self.pointer = now;
+                // A left drag that missed the handles looks around too.
+                if let Some(p) = self.pressed.filter(|_| !self.grabbed) {
+                    if (now.0 - p.0).hypot(now.1 - p.1) > 5.0 {
+                        self.pressed = None;
+                        self.looking = true;
+                    }
+                }
+                let (x, y, aspect) = self.spot();
+                let Some(e) = &mut self.editor else { return };
+                if self.looking {
+                    e.cam.yaw += dx * 0.0035;
+                    e.cam.pitch = (e.cam.pitch - dy * 0.0035).clamp(-1.55, 1.55);
+                } else {
+                    e.moved(x, y, aspect);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let (x, y, aspect) = self.spot();
+                let down = state == ElementState::Pressed;
+                #[cfg(windows)]
+                if let (true, Some(s), Some(v)) = (down, &self.shell, &self.view) {
+                    s.focus(&v.window);
+                }
+                let Some(e) = &mut self.editor else { return };
+                match (button, down) {
+                    (MouseButton::Left, true) => {
+                        self.pressed = Some(self.pointer);
+                        self.grabbed = e.press(x, y, aspect);
+                    }
+                    (MouseButton::Left, false) => {
+                        if self.grabbed {
+                            e.release();
+                        } else if self.pressed.is_some() {
+                            e.click(x, y, aspect);
+                        }
+                        (self.pressed, self.grabbed, self.looking) = (None, false, false);
+                    }
+                    (MouseButton::Right, d) => self.looking = d,
+                    _ => {}
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let n = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
@@ -355,25 +706,20 @@ impl ApplicationHandler for App {
                 };
                 self.speed = (self.speed * 1.2f32.powf(n)).clamp(0.5, 2000.0);
             }
-            WindowEvent::RedrawRequested => {
-                if let Err(e) = self.frame() {
-                    self.fail(el, e);
-                }
-            }
             _ => {}
         }
     }
 
-    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, e: DeviceEvent) {
-        if let (DeviceEvent::MouseMotion { delta }, true) = (e, self.dragging) {
-            self.cam.yaw += delta.0 as f32 * 0.003;
-            self.cam.pitch = (self.cam.pitch - delta.1 as f32 * 0.003).clamp(-1.55, 1.55);
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.receive(el);
+        #[cfg(windows)]
+        while let Some(m) = self.shell.as_ref().and_then(shell::Shell::poll) {
+            self.run(el, &m);
         }
-    }
-
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(v) = &self.view {
-            v.window.request_redraw();
+        if let Err(e) = self.frame() {
+            self.fatal = Some(e);
+            return el.exit();
         }
+        self.tell();
     }
 }
