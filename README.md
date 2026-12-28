@@ -4,7 +4,8 @@ A replacement for CodeWalker, written in Rust: fly around the whole GTA V map, o
 file in the game, and edit maps for FiveM and single player.
 
 It's early. It opens a real GTA V Legacy install, streams the map with detail levels, and can
-select, move, turn, place, swap and delete objects, with undo.
+select, move, turn, place, swap and delete objects, with undo. It can also show your own MLO
+or map folder on top of the game's map, and update the view whenever you export again.
 
 **Keep a copy of anything you care about.** Saved maps are read back and checked before they
 replace anything, and the first original is kept as `.bak`, but few people have used them in
@@ -25,7 +26,7 @@ the game yet.
 | `.ytd` textures | DXT1/3/5, BC4/5/7, uncompressed | export to `.dds` |
 | `.ymap` placements | every field, using the schema inside the file | add, delete and change entities, or make a new map |
 | `.ytyp` types | every field, including MLO rooms and entities | no |
-| `.rpf` archives | encrypted (untested on a real game) and not, nested | yes, unencrypted |
+| `.rpf` archives | encrypted and not, nested | yes, unencrypted |
 
 Not yet: `.ybn` collision,
 GTA V Enhanced files (this targets Legacy), and skeletons.
@@ -56,6 +57,22 @@ Mapsmith looks for a new version when it starts and asks before updating. Start 
 
 Maps that are loose files are saved where they are. New maps, and changed copies of the game's
 own, go to a FiveM resource folder you choose. The game's folder is never written to.
+
+### See your MLO in the map
+
+Open your GTA V folder, then **On top**, **Add on top**, and pick your resource folder. If it has
+a `.ymap`, the view goes straight to it. If it doesn't, find your model under **Models** and
+click the map to place it. Files in that folder win over the game's own, and when they change
+the view updates by itself within a few seconds. The folder is remembered for next time.
+
+`Mapsmith.exe "C:\path\to\GTA V" --on-top C:\server\resources\my_mlo` does the same.
+
+### If it's slow, or something is missing
+
+**Report** has the draw distance and texture quality, and lists models and textures it couldn't
+find. **Copy report** puts all of that on the clipboard, along with your graphics card and
+speed, to paste into an issue. The first time it opens a game, it searches every texture file in
+the background for textures the game doesn't say the location of, so some appear late.
 
 ### Archive keys
 

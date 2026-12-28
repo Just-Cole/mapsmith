@@ -382,10 +382,13 @@ impl App {
                             self.run(el, &json!({ "do": "find", "in": "models", "text": "" }));
                             self.layers = self.options.on_top.clone();
                             let kept = self.settings.layers.get(&self.folder).into_iter().flatten().filter(|p| p.is_dir()).cloned();
-                            self.layers.extend(kept);
-                            self.layers.dedup();
+                            for p in kept {
+                                if !self.layers.contains(&p) {
+                                    self.layers.push(p);
+                                }
+                            }
                             if !self.layers.is_empty() {
-                                self.stack(HashSet::new(), (!self.options.on_top.is_empty()).then_some(0));
+                                self.stack(HashSet::new(), (!self.options.on_top.is_empty() && self.options.at.is_none()).then_some(0));
                             }
                         }
                         (Err(e), _) => self.error = Some(e),
