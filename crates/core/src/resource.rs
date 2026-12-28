@@ -68,6 +68,26 @@ impl Resource {
         Ok(Resource { version, sys_flags, gfx_flags, sys: out, gfx })
     }
 
+    /// Unpack only the system segment, which comes first. Much quicker when that's all
+    /// that's needed, because the pixels are in the other one.
+    pub fn parse_system(data: &[u8]) -> Result<Self> {
+        if !Self::is_resource(data) {
+            return Err(Error::Format("not a GTA V resource file (no RSC7 header)".into()));
+        }
+        let u = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+        let want = size_from_flags(u(8));
+        if want > MAX_SEGMENT {
+            return Err(Error::Format("resource claims an impossible size".into()));
+        }
+        let mut sys = match miniz_oxide::inflate::decompress_to_vec_with_limit(&data[16..], want) {
+            Ok(v) => v,
+            // Running out of room is how it's meant to end.
+            Err(e) => e.output,
+        };
+        sys.resize(want, 0);
+        Ok(Resource { version: u(4), sys_flags: u(8), gfx_flags: u(12), sys, gfx: vec![] })
+    }
+
     /// Pack back into a file. Segment sizes must not have changed.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         if self.sys.len() != size_from_flags(self.sys_flags) || self.gfx.len() != size_from_flags(self.gfx_flags) {

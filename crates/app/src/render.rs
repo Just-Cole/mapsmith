@@ -3,6 +3,7 @@
 use crate::stream::{Look, ModelData, Pass, TextureData, STRIDE};
 use mapsmith_core::texture::Format;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
@@ -17,8 +18,7 @@ pub struct Texture {
 pub struct Part {
     first: u32,
     count: u32,
-    base: i32,
-    pass: Pass,
+    pub pass: Pass,
     glow: bool,
     pub look: Look,
     /// Textures found so far, in the order `look` names them.
@@ -26,6 +26,18 @@ pub struct Part {
     /// Has everything it's going to get.
     pub done: bool,
     bind: Option<wgpu::BindGroup>,
+}
+
+impl Part {
+    pub fn satisfied(&self) -> bool {
+        self.look.slots().iter().zip(&self.found).all(|(s, f)| s.is_none() || f.is_some())
+    }
+}
+
+pub struct Level {
+    until: f32,
+    pub parts: Vec<Part>,
+    pub triangles: usize,
 }
 
 /// What clicks are tested against.
@@ -37,14 +49,30 @@ pub struct Solid {
 pub struct Model {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    pub parts: Vec<Part>,
+    wide: wgpu::IndexFormat,
+    pub levels: Vec<Level>,
     pub solid: Solid,
     pub texture_names: Vec<(u32, String)>,
     pub bounds: [[f32; 3]; 2],
     pub center: [f32; 3],
     pub radius: f32,
     pub bytes: usize,
-    pub triangles: usize,
+    /// Every part has what it's going to get.
+    pub done: bool,
+}
+
+impl Model {
+    /// Which detail level to draw from this far off.
+    pub fn level(&self, distance: f32) -> usize {
+        self.levels.iter().position(|l| distance < l.until).unwrap_or(self.levels.len().saturating_sub(1))
+    }
+}
+
+/// Copies of one model at one detail level.
+pub struct Group<'a> {
+    pub model: &'a Model,
+    pub level: usize,
+    pub copies: std::ops::Range<u32>,
 }
 
 #[repr(C)]
@@ -111,6 +139,7 @@ impl Camera {
     }
 }
 
+#[derive(Clone)]
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -141,15 +170,23 @@ impl Gpu {
     }
 }
 
-pub struct Renderer {
+/// What's needed to put models and textures on the graphics card. Shared with the loading
+/// threads, so the one that draws never waits for an upload.
+pub struct Kit {
     pub gpu: Gpu,
-    globals: wgpu::Buffer,
-    globals_bind: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white: Texture,
     black: Texture,
     water: Texture,
+    /// Longest side of a texture, from the quality setting.
+    pub texture_size: AtomicUsize,
+}
+
+pub struct Renderer {
+    pub kit: Arc<Kit>,
+    globals: wgpu::Buffer,
+    globals_bind: wgpu::BindGroup,
     ground: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     line_buffer: wgpu::Buffer,
@@ -166,6 +203,8 @@ pub struct Stats {
     pub draws: usize,
 }
 
+/// Below this many draws, splitting the work costs more than it saves.
+const SPLIT: usize = 800;
 const PASSES: [Pass; 4] = [Pass::Solid, Pass::Cutout, Pass::Decal, Pass::Glass];
 
 impl Renderer {
@@ -265,9 +304,10 @@ impl Renderer {
         });
         let line_buffer = Self::vertex_buffer(d, 16 * 4096);
         let instances = Self::instance_buffer(d, 4096);
-        let flat = |c: [u8; 4]| Self::texture(&gpu, &TextureData { name: 0, format: Format::Rgba8, mips: vec![(1, 1, c.to_vec())] });
+        let flat = |c: [u8; 4]| Kit::upload(&gpu, &TextureData { name: 0, format: Format::Rgba8, mips: vec![(1, 1, c.to_vec())] });
         let (white, black, water) = (flat([190, 190, 190, 255]), flat([0, 0, 0, 255]), flat([38, 82, 96, 215]));
-        Renderer { globals, globals_bind, material_layout, sampler, white, black, water, ground, lines, line_buffer, pipelines, instances, depth: None, gpu }
+        let kit = Arc::new(Kit { material_layout, sampler, white, black, water, texture_size: AtomicUsize::new(1024), gpu });
+        Renderer { kit, globals, globals_bind, ground, lines, line_buffer, pipelines, instances, depth: None }
     }
 
     fn vertex_buffer(d: &wgpu::Device, size: usize) -> wgpu::Buffer {
@@ -277,11 +317,14 @@ impl Renderer {
         Self::vertex_buffer(d, n * 36)
     }
 
-    pub fn upload_texture(&self, t: &TextureData) -> Arc<Texture> {
-        Arc::new(Self::texture(&self.gpu, t))
+}
+
+impl Kit {
+    pub fn texture(&self, t: &TextureData) -> Arc<Texture> {
+        Arc::new(Self::upload(&self.gpu, t))
     }
 
-    fn texture(gpu: &Gpu, t: &TextureData) -> Texture {
+    fn upload(gpu: &Gpu, t: &TextureData) -> Texture {
         use wgpu::TextureFormat as F;
         let format = match t.format {
             Format::Bc1 => F::Bc1RgbaUnormSrgb,
@@ -331,53 +374,67 @@ impl Renderer {
         p.bind = Some(self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.material_layout, entries: &entries }));
     }
 
-    pub fn upload_model(&self, m: &ModelData) -> Model {
-        let own: HashMap<u32, Arc<Texture>> = m.textures.iter().filter(|t| !t.mips.is_empty()).map(|t| (t.name, self.upload_texture(t))).collect();
-        let mut indices = m.indices.clone();
-        indices.resize(indices.len().next_multiple_of(2), 0);
+    pub fn model(&self, m: ModelData) -> Model {
+        let own: HashMap<u32, Arc<Texture>> = m.textures.iter().map(|t| (t.name, self.texture(t))).collect();
         let buffer = |data: &[u8], usage| self.gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: data, usage });
         let points: Vec<[f32; 3]> = m.vertices.chunks_exact(STRIDE).map(|v| std::array::from_fn(|i| f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap()))).collect();
-        let mut triangles = Vec::with_capacity(m.indices.len() / 3);
-        for p in m.parts.iter().filter(|p| p.pass != Pass::Decal) {
-            let list = &m.indices[p.first_index as usize..][..p.index_count as usize];
-            triangles.extend(list.chunks_exact(3).map(|t| std::array::from_fn(|i| p.base_vertex as u32 + t[i] as u32)));
+        let mut triangles = vec![];
+        for p in m.levels.first().into_iter().flat_map(|l| &l.parts).filter(|p| p.pass != Pass::Decal) {
+            triangles.extend(m.indices[p.first_index as usize..][..p.index_count as usize].chunks_exact(3).map(|t| [t[0], t[1], t[2]]));
         }
         let mut bounds = [[f32::MAX; 3], [f32::MIN; 3]];
         for p in &points {
             (0..3).for_each(|i| (bounds[0][i], bounds[1][i]) = (bounds[0][i].min(p[i]), bounds[1][i].max(p[i])));
         }
+        // Half the memory when every vertex number fits in 16 bits.
+        let (wide, indices) = if points.len() <= 0xFFFF {
+            let mut v: Vec<u16> = m.indices.iter().map(|i| *i as u16).collect();
+            v.resize(v.len().next_multiple_of(2), 0);
+            (wgpu::IndexFormat::Uint16, bytemuck::cast_slice(&v).to_vec())
+        } else {
+            (wgpu::IndexFormat::Uint32, bytemuck::cast_slice(&m.indices).to_vec())
+        };
+        let levels: Vec<Level> = m
+            .levels
+            .into_iter()
+            .map(|l| Level {
+                until: l.until,
+                triangles: l.parts.iter().map(|p| p.index_count as usize / 3).sum(),
+                parts: l
+                    .parts
+                    .into_iter()
+                    .map(|p| {
+                        let found = p.look.slots().iter().map(|t| t.and_then(|t| own.get(&t).cloned())).collect();
+                        let mut part = Part { first: p.first_index, count: p.index_count, pass: p.pass, glow: p.glow, look: p.look, found, done: false, bind: None };
+                        part.done = part.satisfied();
+                        self.dress(&mut part);
+                        part
+                    })
+                    .collect(),
+            })
+            .collect();
         Model {
+            done: levels.iter().flat_map(|l| &l.parts).all(|p| p.done),
             solid: Solid { points, triangles },
-            texture_names: m.texture_names.clone(),
+            texture_names: m.texture_names,
             bounds,
             vertices: buffer(&m.vertices, wgpu::BufferUsages::VERTEX),
-            indices: buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
-            bytes: m.vertices.len() + indices.len() * 2 + own.values().map(|t| t.bytes).sum::<usize>(),
-            triangles: m.indices.len() / 3,
-            parts: m
-                .parts
-                .iter()
-                .map(|p| {
-                    let slots: Vec<Option<u32>> = match &p.look {
-                        Look::Plain(t) => t.iter().map(|t| Some(*t)).collect(),
-                        Look::Ground(l) => l.to_vec(),
-                        Look::Water => vec![],
-                    };
-                    let found: Vec<_> = slots.iter().map(|t| t.and_then(|t| own.get(&t).cloned())).collect();
-                    let mut part = Part { first: p.first_index, count: p.index_count, base: p.base_vertex, pass: if matches!(p.look, Look::Water) { Pass::Glass } else { p.pass }, glow: p.glow, look: p.look.clone(), done: slots.iter().zip(&found).all(|(s, f)| s.is_none() || f.is_some()), found, bind: None };
-                    self.dress(&mut part);
-                    part
-                })
-                .collect(),
+            indices: buffer(&indices, wgpu::BufferUsages::INDEX),
+            wide,
+            bytes: m.vertices.len() + indices.len() + own.values().map(|t| t.bytes).sum::<usize>(),
+            levels,
             center: m.center,
             radius: m.radius,
         }
     }
+}
 
-    /// Draw groups of (model, copies), nearest group first.
-    pub fn draw(&mut self, view: &wgpu::TextureView, (w, h): (u32, u32), cam: &Camera, groups: &[(&Model, Vec<Instance>)], overlay: &[Dot], fog: f32) -> Stats {
+impl Renderer {
+    /// Draw groups of copies, nearest group first. `instances` holds all the copies.
+    pub fn draw(&mut self, view: &wgpu::TextureView, (w, h): (u32, u32), cam: &Camera, groups: &[Group], instances: &[Instance], overlay: &[Dot], fog: f32) -> Stats {
+        let gpu = &self.kit.gpu;
         if self.depth.as_ref().is_none_or(|d| (d.0, d.1) != (w, h)) {
-            let t = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
                 size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
                 mip_level_count: 1,
@@ -389,37 +446,59 @@ impl Renderer {
             });
             self.depth = Some((w, h, t.create_view(&Default::default())));
         }
-        let total: usize = groups.iter().map(|g| g.1.len()).sum();
-        if (total * 36) as u64 > self.instances.size() {
-            self.instances = Self::instance_buffer(&self.gpu.device, total.next_power_of_two());
+        if (instances.len() * 36) as u64 > self.instances.size() {
+            self.instances = Self::instance_buffer(&gpu.device, instances.len().next_power_of_two());
         }
-        let all: Vec<Instance> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
-        self.gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&all));
+        gpu.queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
         let mut g = [0f32; 20];
         for (i, c) in cam.matrix(w as f32 / h as f32).iter().enumerate() {
             g[i * 4..i * 4 + 4].copy_from_slice(c);
         }
         g[16..].copy_from_slice(&[SKY[0], SKY[1], SKY[2], fog]);
-        self.gpu.queue.write_buffer(&self.globals, 0, bytemuck::cast_slice(&g));
-
+        gpu.queue.write_buffer(&self.globals, 0, bytemuck::cast_slice(&g));
         if std::mem::size_of_val(overlay) as u64 > self.line_buffer.size() {
-            self.line_buffer = Self::vertex_buffer(&self.gpu.device, std::mem::size_of_val(overlay).next_power_of_two());
+            self.line_buffer = Self::vertex_buffer(&gpu.device, std::mem::size_of_val(overlay).next_power_of_two());
         }
-        self.gpu.queue.write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(overlay));
+        gpu.queue.write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(overlay));
 
-        let mut stats = Stats { objects: total, ..Default::default() };
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let parts: usize = groups.iter().map(|g| g.model.levels[g.level].parts.len()).sum();
+        let this = &*self;
+        // See-through things go far to near, after everything solid, so they stay in one piece.
+        let clear = || this.record(view, groups, true, false, overlay);
+        let mut lists: Vec<(wgpu::CommandBuffer, usize)> = vec![];
+        if parts < SPLIT {
+            lists.push(this.record(view, groups, false, true, &[]));
+            lists.push(clear());
+        } else {
+            let n = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 6).min(groups.len().max(1));
+            std::thread::scope(|s| {
+                let jobs: Vec<_> = groups.chunks(groups.len().div_ceil(n)).enumerate().map(|(i, c)| s.spawn(move || this.record(view, c, false, i == 0, &[]))).collect();
+                let last = clear();
+                lists.extend(jobs.into_iter().map(|j| j.join().expect("drawing thread")));
+                lists.push(last);
+            });
+        }
+        let stats = Stats { objects: instances.len(), triangles: groups.iter().map(|g| g.model.levels[g.level].triangles * g.copies.len()).sum(), draws: lists.iter().map(|l| l.1).sum() };
+        gpu.queue.submit(lists.into_iter().map(|l| l.0));
+        stats
+    }
+
+    /// Write down the commands for some groups: either the solid passes or the see-through ones.
+    fn record(&self, view: &wgpu::TextureView, groups: &[Group], clear: bool, first: bool, overlay: &[Dot]) -> (wgpu::CommandBuffer, usize) {
+        let mut draws = 0;
+        let mut enc = self.kit.gpu.device.create_command_encoder(&Default::default());
         {
+            let sky = wgpu::Color { r: SKY[0] as f64, g: SKY[1] as f64, b: SKY[2] as f64, a: 1.0 };
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: SKY[0] as f64, g: SKY[1] as f64, b: SKY[2] as f64, a: 1.0 }), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: if first { wgpu::LoadOp::Clear(sky) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth.as_ref().unwrap().2,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: if first { wgpu::LoadOp::Clear(0.0) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -427,36 +506,30 @@ impl Renderer {
             });
             p.set_bind_group(0, &self.globals_bind, &[]);
             p.set_vertex_buffer(1, self.instances.slice(..));
-            let mut starts = Vec::with_capacity(groups.len());
-            let mut at = 0u32;
-            for g in groups {
-                starts.push(at..at + g.1.len() as u32);
-                at += g.1.len() as u32;
-                stats.triangles += g.0.triangles * g.1.len();
-            }
-            for (k, pass) in PASSES.iter().enumerate() {
-                // Solids near to far to skip hidden pixels, see-through things far to near.
-                let mut order: Vec<usize> = (0..groups.len()).collect();
-                if k >= 2 {
-                    order.reverse();
-                }
-                for i in order {
-                    let m = groups[i].0;
+            let mut pipeline: Option<*const wgpu::RenderPipeline> = None;
+            for (k, pass) in PASSES.iter().enumerate().filter(|(k, _)| (*k >= 2) == clear) {
+                for i in 0..groups.len() {
+                    let g = &groups[if clear { groups.len() - 1 - i } else { i }];
+                    let m = g.model;
                     let mut bound = false;
-                    for part in m.parts.iter().filter(|x| x.pass == *pass && x.count > 0) {
+                    for part in m.levels[g.level].parts.iter().filter(|x| x.pass == *pass) {
                         // A decal or window with nothing on it would be a grey slab.
-                        if k >= 2 && !part.found.iter().any(Option::is_some) && !matches!(part.look, Look::Water) {
+                        if clear && !part.found.iter().any(Option::is_some) && part.look != Look::Water {
                             continue;
                         }
                         if !bound {
                             p.set_vertex_buffer(0, m.vertices.slice(..));
-                            p.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint16);
+                            p.set_index_buffer(m.indices.slice(..), m.wide);
                             bound = true;
                         }
-                        p.set_pipeline(if matches!(part.look, Look::Ground(_)) && k == 0 { &self.ground } else { &self.pipelines[k][part.glow as usize] });
+                        let want = if matches!(part.look, Look::Ground(_)) && k == 0 { &self.ground } else { &self.pipelines[k][part.glow as usize] };
+                        if pipeline != Some(want as *const _) {
+                            p.set_pipeline(want);
+                            pipeline = Some(want);
+                        }
                         p.set_bind_group(1, part.bind.as_ref(), &[]);
-                        p.draw_indexed(part.first..part.first + part.count, part.base, starts[i].clone());
-                        stats.draws += 1;
+                        p.draw_indexed(part.first..part.first + part.count, 0, g.copies.clone());
+                        draws += 1;
                     }
                 }
             }
@@ -466,7 +539,6 @@ impl Renderer {
                 p.draw(0..overlay.len() as u32, 0..1);
             }
         }
-        self.gpu.queue.submit([enc.finish()]);
-        stats
+        (enc.finish(), draws)
     }
 }

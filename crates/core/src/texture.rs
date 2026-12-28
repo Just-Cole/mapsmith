@@ -77,6 +77,20 @@ pub fn read_ytd(res: &Resource) -> Result<Vec<Texture>> {
     }
 }
 
+/// Just the name hashes in a .ytd.
+pub fn names(file: &[u8]) -> Result<Vec<u32>> {
+    let r = Resource::parse_system(file)?;
+    if r.version != 13 {
+        return Ok(vec![]);
+    }
+    let p = 0x5000_0000;
+    let n = r.u16(p + 0x28)? as usize;
+    if n == 0 {
+        return Ok(vec![]);
+    }
+    Ok(r.bytes(r.u64(p + 0x20)?, n * 4)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect())
+}
+
 pub fn read_dictionary(res: &Resource, p: u64) -> Result<Vec<Texture>> {
     let (list, n) = (res.u64(p + 0x30)?, res.u16(p + 0x38)? as usize);
     let mut out = Vec::new();

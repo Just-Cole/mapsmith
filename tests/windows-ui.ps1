@@ -29,7 +29,7 @@ function Drag($x, $y, $a, $b, $down = 2, $up = 4) {
   1..8 | ForEach-Object { At ([int]($x + ($a - $x) * $_ / 8)) ([int]($y + ($b - $y) * $_ / 8)) }
   [U]::mouse_event($up, 0, 0, 0, 0); Start-Sleep -Milliseconds 900
 }
-$p = Start-Process $Exe -ArgumentList $City, '--at', '-45,-78,22', '--look', '0,-32', '--no-update' -PassThru -RedirectStandardError "$Out/stderr.txt"
+$p = Start-Process $Exe -ArgumentList $City, '--at', '-45,-78,22', '--look', '0,-32', '--on-top', 'mine', '--no-update' -PassThru -RedirectStandardError "$Out/stderr.txt"
 Start-Sleep 6; Shot 'opening'
 $p.Refresh(); "main window: $($p.MainWindowHandle) '$($p.MainWindowTitle)'"
 [U]::MoveWindow($p.MainWindowHandle, 0, 0, 1024, 720, $true) | Out-Null
@@ -42,7 +42,8 @@ Drag 590 382 660 382; Shot 'dragged-arrow'
 Drag 510 300 640 300 8 16; Shot 'looked'
 [Windows.Forms.SendKeys]::SendWait('^d'); Start-Sleep 2; Shot 'duplicated'
 Click 855 147; [Windows.Forms.SendKeys]::SendWait('^a-20{ENTER}'); Start-Sleep 2; Shot 'typed-x'
-Click 145 54; Shot 'maps-tab'
+Click 145 54; Shot 'report'
+Click 100 54; Shot 'on-top'
 Click 1000 18; Start-Sleep 1; Shot 'close-asks'
 Stop-Process $p
 Get-Content "$Out/stderr.txt"

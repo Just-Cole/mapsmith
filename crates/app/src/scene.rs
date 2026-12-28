@@ -1,72 +1,160 @@
 //! Ties streaming, the map and the renderer together, once per frame.
 
-use crate::render::{dot, Camera, Dot, Instance, Model, Renderer, Stats, Texture};
-use crate::stream::{Key, Library, Loaded, Look, Streamer};
+use crate::render::{dot, Camera, Dot, Group, Instance, Kit, Model, Renderer, Stats, Texture};
+use crate::stream::{Key, Library, Loaded, Streamer};
+use mapsmith_core::gamedir::Kind;
 use mapsmith_core::hash::joaat;
 use mapsmith_core::map::Ymap;
 use mapsmith_core::world::{rotate, Visible, World};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Graphics memory to stay under before dropping what hasn't been seen lately.
-const BUDGET: usize = 3 << 30;
 const KEEP_FRAMES: u64 = 240;
+/// Things smaller than this share of the distance are a few pixels at most.
+const TINY: f32 = 0.0032;
+/// Detail levels a model can have.
+const LEVELS: usize = 4;
 
 /// Dictionaries the game keeps loaded at all times.
 const SHARED: [u32; 2] = [joaat("mapdetail"), joaat("vehshare")];
-
-/// Texture names in the order a part's `found` list has them.
-fn slots(l: &Look) -> Vec<Option<u32>> {
-    match l {
-        Look::Plain(t) => t.iter().map(|t| Some(*t)).collect(),
-        Look::Ground(l) => l.to_vec(),
-        Look::Water => vec![],
-    }
-}
 
 enum Slot<T> {
     Ready(T, u64),
     Failed,
 }
 
+/// Where a frame's time goes, in milliseconds, averaged over the last few.
+#[derive(Default, Clone, Copy)]
+pub struct Times {
+    pub receive: f32,
+    pub choose: f32,
+    pub cull: f32,
+    pub draw: f32,
+}
+
+fn note(avg: &mut f32, since: Instant) -> Instant {
+    let now = Instant::now();
+    *avg += ((now - since).as_secs_f32() * 1000.0 - *avg) * 0.1;
+    now
+}
+
 pub struct Scene {
     pub lib: Arc<Library>,
     pub world: World,
+    kit: Arc<Kit>,
     /// Maps being edited. These win over the files and stay loaded.
     pub edited: HashMap<u32, Arc<Ymap>>,
     seen: Vec<Visible>,
     /// Textures nobody could find, and a model that wants each.
     pub missing: BTreeMap<String, u32>,
     streamer: Streamer,
-    models: HashMap<u32, Slot<Model>>,
+    /// By kind, the world's small number for an archetype.
+    models: Vec<Option<Slot<Model>>>,
     textures: HashMap<u32, Slot<HashMap<u32, Arc<Texture>>>>,
-    failed_maps: Vec<u32>,
+    failed_maps: HashSet<u32>,
+    /// Maps that have arrived but aren't joined in yet. Joining goes over the whole map, so
+    /// it's done for several at a time.
+    arrived: Vec<(u32, Arc<Ymap>)>,
+    joined: Instant,
     pub lod_scale: f32,
     pub waiting: usize,
     pub failures: HashMap<String, usize>,
+    pub times: Times,
+    pub memory: usize,
     frame: u64,
+    /// What the last choice was made from, to skip making it again.
+    chosen: ([f32; 3], u64, f32, Instant),
+    /// Something loaded since then.
+    fresh: bool,
+    buckets: Vec<Vec<Instance>>,
 }
 
 impl Scene {
-    pub fn new(lib: Library, bc: bool) -> Self {
+    pub fn new(lib: Library, kit: Arc<Kit>) -> Self {
         let lib = Arc::new(lib);
-        let world = World::new(lib.maps.clone(), lib.archetypes.clone());
+        let mut world = World::new(lib.maps.clone(), lib.archetypes.clone());
+        world.pinned = lib.layers.iter().flat_map(|l| l.maps.clone()).collect();
         Scene {
-            streamer: Streamer::new(lib.clone(), bc),
+            streamer: Streamer::new(lib.clone(), kit.clone()),
             lib,
             world,
+            kit,
             edited: HashMap::new(),
             seen: vec![],
             missing: BTreeMap::new(),
-            models: HashMap::new(),
+            models: vec![],
             textures: HashMap::new(),
-            failed_maps: vec![],
+            failed_maps: HashSet::new(),
+            arrived: vec![],
+            joined: Instant::now(),
             lod_scale: 1.0,
-            waiting: 0,
+            waiting: 1,
             failures: HashMap::new(),
+            times: Times::default(),
+            memory: 0,
             frame: 0,
+            chosen: ([f32::NAN; 3], 0, 0.0, Instant::now()),
+            fresh: true,
+            buckets: vec![],
         }
+    }
+
+    /// Switch to a new set of files, reading again only what `changed`. None means everything.
+    pub fn replace(&mut self, lib: Library, changed: Option<&HashSet<(Kind, u32)>>) {
+        let lib = Arc::new(lib);
+        let hit = |k: Kind, n: u32| changed.is_none_or(|c| c.contains(&(k, n)));
+        let old: Vec<(u32, Slot<Model>)> = std::mem::take(&mut self.models).into_iter().zip(&self.world.kinds).filter_map(|(m, n)| Some((*n, m?))).collect();
+        self.world.redefine(lib.maps.clone(), lib.archetypes.clone());
+        self.world.pinned = lib.layers.iter().flat_map(|l| l.maps.clone()).collect();
+        for (n, slot) in old {
+            // Anything that failed gets another go, because the new files may be what it lacked.
+            if matches!(slot, Slot::Failed) || matches!(&slot, Slot::Ready(m, _) if !m.done) {
+                continue;
+            }
+            let a = lib.archetypes.get(&n);
+            let file = a.map(|a| a.asset_name).filter(|h| *h != 0).unwrap_or(n);
+            let (txd, ydd) = a.map_or((0, 0), |a| (a.texture_dictionary, a.drawable_dictionary));
+            let grey = matches!(&slot, Slot::Ready(m, _) if m.levels.iter().flat_map(|l| &l.parts).any(|p| !p.satisfied()));
+            if grey || [n, file].iter().any(|f| hit(Kind::Ydr, *f) || hit(Kind::Yft, *f)) || hit(Kind::Ytd, txd) || hit(Kind::Ydd, ydd) {
+                continue;
+            }
+            let k = self.world.kind(n) as usize;
+            if self.models.len() <= k {
+                self.models.resize_with(k + 1, || None);
+            }
+            self.models[k] = Some(slot);
+        }
+        self.textures.retain(|n, s| matches!(s, Slot::Ready(..)) && !hit(Kind::Ytd, *n));
+        let stale: Vec<u32> = self.world.loaded().map(|m| m.0).filter(|m| !self.edited.contains_key(m) && (hit(Kind::Ymap, *m) || !lib.maps.contains_key(m))).collect();
+        stale.iter().for_each(|m| self.world.forget(*m));
+        for (m, y) in &self.edited {
+            // New maps aren't in any folder yet.
+            let e = y.streaming_extents;
+            self.world.maps.entry(*m).or_insert(mapsmith_core::world::MapInfo { name: *m, parent: y.parent, scripted: true, extents: e });
+        }
+        self.failed_maps.clear();
+        self.missing.clear();
+        self.arrived.clear();
+        self.seen.clear();
+        self.streamer = Streamer::new(lib.clone(), self.kit.clone());
+        self.lib = lib;
+        self.fresh = true;
+    }
+
+    /// Longest side of a texture. Changing it loads everything again.
+    pub fn set_texture_size(&mut self, n: usize) {
+        if self.kit.texture_size.swap(n, Relaxed) != n {
+            self.models.clear();
+            self.textures.clear();
+            self.seen.clear();
+            self.streamer = Streamer::new(self.lib.clone(), self.kit.clone());
+            self.fresh = true;
+        }
+    }
+    pub fn texture_size(&self) -> usize {
+        self.kit.texture_size.load(Relaxed)
     }
 
     /// Somewhere with something to look at.
@@ -80,103 +168,139 @@ impl Scene {
         [m[0], m[1] - 20.0, m[2] + 10.0]
     }
 
-    fn receive(&mut self, r: &Renderer) {
+    /// Take in what the loading threads have finished. They've already put it on the card.
+    fn receive(&mut self) {
         let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(5) {
+        while t.elapsed() < Duration::from_millis(2) {
             let Some((key, result)) = self.streamer.poll() else { break };
             let f = self.frame;
+            let slot = match key {
+                Key::Model(n) => self.world.kind(n) as usize,
+                _ => 0,
+            };
+            if self.models.len() <= slot {
+                self.models.resize_with(slot + 1, || None);
+            }
+            self.fresh = true;
             match (key, result) {
-                (Key::Map(n), Ok(Loaded::Map(m))) => {
-                    if !self.edited.contains_key(&n) {
-                        self.world.insert(n, m);
-                    }
-                }
-                (Key::Model(n), Ok(Loaded::Model(m))) => {
-                    self.models.insert(n, Slot::Ready(r.upload_model(&m), f));
-                }
-                (Key::Textures(n), Ok(Loaded::Textures(list))) => {
-                    let set = list.iter().filter(|t| !t.mips.is_empty()).map(|t| (t.name, r.upload_texture(t))).collect();
-                    self.textures.insert(n, Slot::Ready(set, f));
-                }
+                (Key::Map(n), Ok(Loaded::Map(m))) => self.arrived.push((n, m)),
+                (Key::Model(_), Ok(Loaded::Model(m))) => self.models[slot] = Some(Slot::Ready(*m, f)),
+                (Key::Textures(n), Ok(Loaded::Textures(set))) => drop(self.textures.insert(n, Slot::Ready(set, f))),
                 (key, r) => {
                     let why = r.err().unwrap_or_else(|| "unexpected contents".into());
                     *self.failures.entry(why).or_default() += 1;
                     match key {
-                        Key::Map(n) => self.failed_maps.push(n),
-                        Key::Model(n) => drop(self.models.insert(n, Slot::Failed)),
+                        Key::Map(n) => drop(self.failed_maps.insert(n)),
+                        Key::Model(_) => self.models[slot] = Some(Slot::Failed),
                         Key::Textures(n) => drop(self.textures.insert(n, Slot::Failed)),
                     }
                 }
             }
         }
+        if !self.arrived.is_empty() && (self.joined.elapsed() > Duration::from_millis(300) || self.waiting <= self.arrived.len()) {
+            for (n, m) in self.arrived.drain(..) {
+                if !self.edited.contains_key(&n) {
+                    self.world.insert(n, m);
+                }
+            }
+            self.joined = Instant::now();
+        }
     }
 
-    pub fn draw(&mut self, r: &mut Renderer, view: &wgpu::TextureView, size: (u32, u32), cam: &Camera, overlay: &[Dot]) -> Stats {
-        self.frame += 1;
+    /// Work out what should be on screen, and ask for what's missing.
+    fn choose(&mut self, eye: [f32; 3]) {
         let frame = self.frame;
-        self.receive(r);
-
-        let mut keep = self.world.wanted_maps(cam.eye);
+        let mut keep = self.world.wanted_maps(eye);
         keep.extend(self.edited.keys());
         self.world.retain(&keep);
-        let mut wants: Vec<(Key, f32)> = keep.iter().filter(|m| !self.world.is_loaded(**m) && !self.failed_maps.contains(m)).map(|m| (Key::Map(*m), -1.0)).collect();
+        let coming: HashSet<u32> = self.arrived.iter().map(|m| m.0).collect();
+        let mut wants: Vec<(Key, f32)> = keep.iter().filter(|m| !self.world.is_loaded(**m) && !self.failed_maps.contains(m) && !coming.contains(m)).map(|m| (Key::Map(*m), -1.0)).collect();
+        self.world.refresh();
+        let kinds = self.world.kinds.len();
+        if self.models.len() < kinds {
+            self.models.resize_with(kinds, || None);
+        }
 
         // A failed model counts as ready, or its stand-in would cover its neighbours forever.
         let models = &mut self.models;
-        let mut asked: HashMap<u32, f32> = HashMap::new();
-        let seen = self.world.select(cam.eye, self.lod_scale, &mut |a, d| match models.get_mut(&a) {
-            Some(Slot::Ready(_, used)) => {
-                *used = frame;
-                true
-            }
-            Some(Slot::Failed) => true,
-            None => {
-                let e = asked.entry(a).or_insert(d);
-                *e = e.min(d);
-                false
+        let mut near = vec![f32::MAX; kinds];
+        let mut asked: Vec<u32> = vec![];
+        self.seen = self.world.select(eye, self.lod_scale, &mut |k, d| {
+            let n = &mut near[k as usize];
+            let first = *n == f32::MAX;
+            *n = n.min(d);
+            match &mut models[k as usize] {
+                Some(Slot::Ready(_, used)) => {
+                    *used = frame;
+                    true
+                }
+                Some(Slot::Failed) => true,
+                None => {
+                    if first {
+                        asked.push(k);
+                    }
+                    false
+                }
             }
         });
-        wants.extend(asked.into_iter().map(|(a, d)| (Key::Model(a), d)));
+        wants.extend(asked.into_iter().map(|k| (Key::Model(self.world.kinds[k as usize]), near[k as usize])));
 
-        // Find textures for parts still missing one.
-        let mut near: HashMap<u32, f32> = HashMap::new();
-        for v in &seen {
-            let e = near.entry(v.archetype).or_insert(v.distance);
-            *e = e.min(v.distance);
-        }
-        for (a, d) in &near {
-            let Some(Slot::Ready(m, _)) = self.models.get_mut(a) else { continue };
-            if m.parts.iter().all(|p| p.done) {
+        let whole_game = self.lib.maps.len() > 1000;
+        for (k, d) in near.iter().enumerate().filter(|n| *n.1 < f32::MAX) {
+            let Some(Slot::Ready(m, _)) = &mut self.models[k] else { continue };
+            if m.done {
                 continue;
             }
             // Its own dictionary, that one's parents, then the ones everything shares.
+            let name = self.world.kinds[k];
             let mut chain = vec![];
-            let mut next = self.world.archetypes.get(a).map(|t| t.texture_dictionary).filter(|t| *t != 0);
+            let mut next = self.world.archetypes.get(&name).map(|t| t.texture_dictionary).filter(|t| *t != 0);
             while let Some(t) = next.filter(|t| !chain.contains(t)) {
                 chain.push(t);
                 next = self.lib.parents.get(&t).copied();
             }
-            if self.lib.maps.len() > 1000 {
+            if whole_game {
                 chain.extend(SHARED);
             }
-            let lost: Vec<u32> = m.parts.iter().flat_map(|p| p.look.names().zip(&p.found).filter(|f| f.1.is_none()).map(|f| f.0).collect::<Vec<_>>()).collect();
-            chain.extend(lost.iter().filter_map(|t| self.lib.loose_textures.get(t)));
+            let lost = |m: &Model| -> Vec<u32> { m.levels.iter().flat_map(|l| &l.parts).flat_map(|p| p.look.slots().into_iter().zip(&p.found).filter(|f| f.1.is_none()).filter_map(|f| f.0).collect::<Vec<_>>()).collect() };
+            chain.extend(lost(m).iter().filter_map(|t| self.lib.loose_textures.get(t)));
             let mut settled = true;
-            for txd in chain {
+            let mut searched = false;
+            let mut i = 0;
+            while !m.levels.iter().flat_map(|l| &l.parts).all(|p| p.done) {
+                if i == chain.len() {
+                    // Not where it should be. Look through every texture file there is.
+                    if searched {
+                        break;
+                    }
+                    searched = true;
+                    for t in lost(m) {
+                        match self.lib.stray(t) {
+                            Ok(Some(d)) if !chain.contains(&d) => chain.push(d),
+                            Ok(_) => {}
+                            Err(()) => settled = false,
+                        }
+                    }
+                    if i == chain.len() {
+                        break;
+                    }
+                }
+                let txd = chain[i];
+                i += 1;
                 match self.textures.get_mut(&txd) {
                     Some(Slot::Ready(set, used)) => {
                         *used = frame;
-                        for p in m.parts.iter_mut().filter(|p| !p.done) {
+                        for p in m.levels.iter_mut().flat_map(|l| &mut l.parts).filter(|p| !p.done) {
                             let mut changed = false;
-                            for (i, name) in slots(&p.look).into_iter().enumerate() {
+                            for (i, name) in p.look.slots().into_iter().enumerate() {
                                 if let (None, Some(t)) = (&p.found[i], name.and_then(|n| set.get(&n))) {
                                     p.found[i] = Some(t.clone());
                                     changed = true;
                                 }
                             }
                             if changed {
-                                p.done = slots(&p.look).iter().zip(&p.found).all(|(s, f)| s.is_none() || f.is_some());
-                                r.dress(p);
+                                p.done = p.satisfied();
+                                self.kit.dress(p);
                             }
                         }
                     }
@@ -188,51 +312,99 @@ impl Scene {
                         break;
                     }
                 }
-                if m.parts.iter().all(|p| p.done) {
-                    break;
-                }
             }
-            if settled {
+            if m.levels.iter().flat_map(|l| &l.parts).all(|p| p.done) {
+                m.done = true;
+            } else if settled {
                 // Nobody has the rest. Note it once and stop looking.
-                for p in m.parts.iter_mut().filter(|p| !p.done) {
-                    p.done = true;
-                    for name in slots(&p.look).iter().zip(&p.found).filter(|f| f.1.is_none()).filter_map(|f| *f.0) {
-                        if let Some(n) = m.texture_names.iter().find(|t| t.0 == name) {
-                            self.missing.insert(n.1.clone(), *a);
-                        }
+                for t in lost(m) {
+                    if let Some(n) = m.texture_names.iter().find(|n| n.0 == t) {
+                        self.missing.insert(n.1.clone(), name);
                     }
                 }
+                m.levels.iter_mut().flat_map(|l| &mut l.parts).for_each(|p| p.done = true);
+                m.done = true;
             }
         }
-        self.waiting = wants.len();
+        self.waiting = wants.len() + self.arrived.len();
         self.streamer.want(wants);
+    }
 
-        let aspect = size.0 as f32 / size.1 as f32;
-        let mut groups: HashMap<u32, Vec<Instance>> = HashMap::new();
-        for v in &seen {
-            let Some(Slot::Ready(m, _)) = self.models.get(&v.archetype) else { continue };
-            let at: [f32; 3] = std::array::from_fn(|i| v.position[i] - cam.eye[i]);
-            let c = rotate(v.rotation, [m.center[0] * v.scale[0], m.center[1] * v.scale[0], m.center[2] * v.scale[1]]);
-            if cam.sees(std::array::from_fn(|i| at[i] + c[i]), m.radius * v.scale[0].abs().max(v.scale[1].abs()), aspect) {
-                groups.entry(v.archetype).or_default().push(Instance { at, rot: v.rotation, scale: v.scale });
-            }
+    /// Everything but drawing: take in what's loaded, and choose what should be on screen.
+    pub fn pump(&mut self, cam: &Camera) -> Instant {
+        self.frame += 1;
+        let t = Instant::now();
+        self.receive();
+        let t = note(&mut self.times.receive, t);
+
+        // Choosing again is only worth it after moving, loading or editing, and not every frame.
+        let (eye, revision, scale, when) = self.chosen;
+        let since = when.elapsed();
+        let moved = (0..3).any(|i| !((eye[i] - cam.eye[i]).abs() < 0.3)) || scale != self.lod_scale;
+        let edited = self.world.refresh() || revision != self.world.revision;
+        if edited || ((moved || self.fresh) && since > Duration::from_millis(40)) || since > Duration::from_millis(500) {
+            self.choose(cam.eye);
+            self.fresh = false;
+            self.chosen = (cam.eye, self.world.revision, self.lod_scale, Instant::now());
         }
-        let mut list: Vec<(f32, &Model, Vec<Instance>)> = groups
-            .into_iter()
-            .filter_map(|(a, i)| if let Some(Slot::Ready(m, _)) = self.models.get(&a) { Some((near[&a], m, i)) } else { None })
-            .collect();
-        list.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let list: Vec<(&Model, Vec<Instance>)> = list.into_iter().map(|l| (l.1, l.2)).collect();
-        let stats = r.draw(view, size, cam, &list, overlay, 0.00012);
-        self.seen = seen;
-        if frame % 60 == 0 {
+        if self.frame % 90 == 10 {
             self.trim();
         }
+        note(&mut self.times.choose, t)
+    }
+
+    /// How far the search through every texture file has got, while it's going.
+    pub fn searching(&self) -> Option<(usize, usize)> {
+        self.lib.strays.progress()
+    }
+
+    pub fn draw(&mut self, r: &mut Renderer, view: &wgpu::TextureView, size: (u32, u32), cam: &Camera, overlay: &[Dot]) -> Stats {
+        let t = self.pump(cam);
+
+
+        let aspect = size.0 as f32 / size.1 as f32;
+        let tiny = TINY / self.lod_scale.max(0.5);
+        self.buckets.iter_mut().for_each(Vec::clear);
+        if self.buckets.len() < self.models.len() * LEVELS {
+            self.buckets.resize_with(self.models.len() * LEVELS, Vec::new);
+        }
+        let mut order: Vec<(f32, u32)> = vec![];
+        for v in &self.seen {
+            let Some(Some(Slot::Ready(m, _))) = self.models.get(v.kind as usize) else { continue };
+            let at: [f32; 3] = std::array::from_fn(|i| v.position[i] - cam.eye[i]);
+            let far = dot(at, at).sqrt();
+            let radius = m.radius * v.scale[0].abs().max(v.scale[1].abs());
+            if radius < far * tiny || m.levels.is_empty() {
+                continue;
+            }
+            let c = rotate(v.rotation, [m.center[0] * v.scale[0], m.center[1] * v.scale[0], m.center[2] * v.scale[1]]);
+            if cam.sees(std::array::from_fn(|i| at[i] + c[i]), radius, aspect) {
+                let b = v.kind as usize * LEVELS + m.level(far / self.lod_scale).min(LEVELS - 1);
+                if self.buckets[b].is_empty() {
+                    order.push((far, b as u32));
+                }
+                self.buckets[b].push(Instance { at, rot: v.rotation, scale: v.scale });
+            }
+        }
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut instances: Vec<Instance> = Vec::with_capacity(self.seen.len());
+        let mut groups = Vec::with_capacity(order.len());
+        for (_, b) in order {
+            let b = b as usize;
+            let Some(Some(Slot::Ready(model, _))) = self.models.get(b / LEVELS) else { continue };
+            let from = instances.len() as u32;
+            instances.extend_from_slice(&self.buckets[b]);
+            groups.push(Group { model, level: b % LEVELS, copies: from..instances.len() as u32 });
+        }
+        let t = note(&mut self.times.cull, t);
+        let stats = r.draw(view, size, cam, &groups, &instances, overlay, 0.00012);
+        note(&mut self.times.draw, t);
         stats
     }
 
     pub fn model(&self, archetype: u32) -> Option<&Model> {
-        if let Some(Slot::Ready(m, _)) = self.models.get(&archetype) { Some(m) } else { None }
+        let k = self.world.kind_if_met(archetype)?;
+        if let Some(Some(Slot::Ready(m, _))) = self.models.get(k as usize) { Some(m) } else { None }
     }
 
     /// Bounding radius, from the type definition or the model itself.
@@ -244,7 +416,7 @@ impl Scene {
     pub fn pick(&self, eye: [f32; 3], dir: [f32; 3], skip: Option<(u32, u32)>) -> Option<((u32, u32), f32)> {
         let mut best: Option<((u32, u32), f32)> = None;
         for v in self.seen.iter().filter(|v| Some(v.source) != skip) {
-            let Some(m) = self.model(v.archetype) else { continue };
+            let Some(Some(Slot::Ready(m, _))) = self.models.get(v.kind as usize) else { continue };
             let s = [v.scale[0], v.scale[0], v.scale[1]];
             if s.contains(&0.0) {
                 continue;
@@ -272,17 +444,23 @@ impl Scene {
         best
     }
 
-    pub fn memory(&self) -> usize {
-        let m: usize = self.models.values().map(|s| if let Slot::Ready(m, _) = s { m.bytes } else { 0 }).sum();
-        let t: usize = self.textures.values().map(|s| if let Slot::Ready(t, _) = s { t.values().map(|t| t.bytes).sum() } else { 0 }).sum();
-        m + t
-    }
-
+    /// Count up graphics memory, and let go of what hasn't been seen lately if it's too much.
     fn trim(&mut self) {
-        if self.memory() > BUDGET {
-            let old = self.frame.saturating_sub(KEEP_FRAMES);
-            self.models.retain(|_, s| !matches!(s, Slot::Ready(_, used) if *used < old));
+        let budget = match self.texture_size() {
+            0..=256 => 1 << 30,
+            257..=1024 => 2 << 30,
+            _ => 7 << 29,
+        };
+        let old = self.frame.saturating_sub(KEEP_FRAMES);
+        let count = |s: &Self| {
+            let m: usize = s.models.iter().map(|s| if let Some(Slot::Ready(m, _)) = s { m.bytes } else { 0 }).sum();
+            m + s.textures.values().map(|s| if let Slot::Ready(t, _) = s { t.values().map(|t| t.bytes).sum() } else { 0 }).sum::<usize>()
+        };
+        self.memory = count(self);
+        if self.memory > budget {
+            self.models.iter_mut().filter(|s| matches!(s, Some(Slot::Ready(_, used)) if *used < old)).for_each(|s| *s = None);
             self.textures.retain(|_, s| !matches!(s, Slot::Ready(_, used) if *used < old));
+            self.memory = count(self);
         }
     }
 }

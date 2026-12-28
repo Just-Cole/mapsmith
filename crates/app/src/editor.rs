@@ -285,6 +285,23 @@ impl Editor {
         self.cam.eye = std::array::from_fn(|i| at[i] - f[i] * (r * 2.6 + 1.0));
     }
 
+    /// Where a map is saved in place: a loose file that isn't in the game's folder.
+    fn home<'a>(&self, d: &'a Doc, game: bool) -> Option<&'a PathBuf> {
+        d.path.as_ref().filter(|p| !game || !p.starts_with(&self.root))
+    }
+
+    /// Look at a folder that's on top.
+    pub fn goto_layer(&mut self, i: usize) {
+        match self.scene.lib.layers.get(i).and_then(|l| l.at) {
+            Some((at, far)) => {
+                self.cam.pitch = -0.45;
+                let f = self.cam.axes().0;
+                self.cam.eye = std::array::from_fn(|i| at[i] - f[i] * far * 1.6);
+            }
+            None => self.complain("Nothing in that folder says where it goes. Find its model under Models and click the map to place it."),
+        }
+    }
+
     /// Save every changed map.
     pub fn save(&mut self) -> Result<Vec<Ask>, String> {
         let todo: Vec<u32> = self.docs.keys().copied().filter(|m| self.changed(*m)).collect();
@@ -294,7 +311,7 @@ impl Editor {
         }
         // The game's own folder is for the game. Edits belong in a resource or mod folder.
         let game = fs::read_dir(&self.root).is_ok_and(|d| d.flatten().any(|e| e.file_name().eq_ignore_ascii_case("GTA5.exe")));
-        let folder = if game || todo.iter().any(|m| self.docs[m].path.is_none()) {
+        let folder = if todo.iter().any(|m| self.home(&self.docs[m], game).is_none()) {
             let Some(f) = self.save_to.clone() else { return Ok(vec![Ask::SaveFolder]) };
             if game && f.canonicalize().ok().zip(self.root.canonicalize().ok()).is_some_and(|(f, r)| f.starts_with(r)) {
                 self.save_to = None;
@@ -310,7 +327,7 @@ impl Editor {
             let now = self.scene.world.map(*m).unwrap().clone();
             let bytes = mapedit::write(&d.source, &now.entities, |a| self.scene.radius(a)).and_then(|r| r.to_bytes()).map_err(|e| format!("{}: {e}", d.name))?;
             mapedit::verify(&bytes, &now.entities).map_err(|e| format!("{}: {e}", d.name))?;
-            let path = match (d.path.as_ref().filter(|_| !game), &folder) {
+            let path = match (self.home(d, game), &folder) {
                 (Some(p), _) => p.clone(),
                 (None, Some(f)) => f.join("stream").join(format!("{}.ymap", d.name)),
                 _ => unreachable!(),
@@ -397,6 +414,11 @@ impl Editor {
                     _ => return Err("Type a position like 180, -1000, 80".into()),
                 }
             }
+            "goto_layer" => self.goto_layer(m["index"].as_u64().unwrap_or(0) as usize),
+            "textures" => self.scene.set_texture_size(match m["value"].as_u64() {
+                Some(n @ (256 | 512 | 1024 | 4096)) => n as usize,
+                _ => 1024,
+            }),
             "detail" => self.scene.lod_scale = number("value").unwrap_or(1.0).clamp(0.2, 5.0),
             "set" => {
                 let v = number("value").ok_or("That isn't a number")?;
@@ -442,7 +464,10 @@ impl Editor {
                     hits.push((n, json!({ "model": a.name, "note": if a.mlo_entities.is_empty() { "" } else { "interior" } })));
                 }
             }
-            hits.sort_by(|a, b| (a.0.len(), &a.0).cmp(&(b.0.len(), &b.0)));
+            // Your own come first.
+            let mine: std::collections::HashSet<u32> = self.scene.lib.layers.iter().flat_map(|l| l.models.iter().copied()).collect();
+            let theirs = |v: &Value| !mine.contains(&(v["model"].as_u64().unwrap_or(0) as u32));
+            hits.sort_by(|a, b| (theirs(&a.1), a.0.len(), &a.0).cmp(&(theirs(&b.1), b.0.len(), &b.0)));
         } else if let Some(y) = map.and_then(|m| self.scene.world.map(m)) {
             for (i, e) in y.entities.iter().enumerate() {
                 let n = self.label(e.archetype);
@@ -481,6 +506,8 @@ impl Editor {
             })
         });
         let e = self.cam.eye;
+        let t = &self.scene.times;
+        let times = [t.receive, t.choose, t.cull, t.draw].map(|t| (t * 10.0).round() / 10.0);
         json!({
             "maps": maps.iter().take(300).map(|m| &m.2).collect::<Vec<_>>(), "mapCount": maps.len(),
             "selected": selected,
@@ -492,10 +519,16 @@ impl Editor {
             "note": { "id": self.note.0, "text": self.note.1, "bad": self.note.2 },
             "found": self.found,
             "eye": e.map(|v| (v * 10.0).round() / 10.0),
-            "stats": { "objects": self.stats.objects, "triangles": self.stats.triangles, "memory": self.scene.memory() >> 20, "waiting": self.scene.waiting },
+            "stats": { "objects": self.stats.objects, "draws": self.stats.draws, "triangles": self.stats.triangles, "memory": self.scene.memory >> 20, "waiting": self.scene.waiting },
             "missing": self.scene.missing.iter().take(200).map(|(t, a)| json!([t, self.label(*a)])).collect::<Vec<_>>(), "missingCount": self.scene.missing.len(),
             "problems": self.scene.lib.dir.problems.iter().chain(&self.scene.lib.problems).take(50).collect::<Vec<_>>(),
-            "detail": self.scene.lod_scale,
+            "detail": self.scene.lod_scale, "textures": self.scene.texture_size(),
+            "times": times,
+            "searching": self.scene.searching(),
+            "layers": self.scene.lib.layers.iter().map(|l| json!({
+                "name": l.path.file_name().map_or_else(|| l.path.display().to_string(), |n| n.to_string_lossy().into_owned()), "path": l.path.display().to_string(),
+                "maps": l.maps.len(), "models": l.models.len(), "placed": l.at.is_some(), "problem": l.problem,
+            })).collect::<Vec<_>>(),
         })
     }
 

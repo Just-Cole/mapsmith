@@ -23,7 +23,7 @@
 <main id="work" hidden>
   <aside id="left">
     <nav role="tablist" id="tabs">
-      <button role="tab" data-tab="models">Models</button><button role="tab" data-tab="maps">Maps</button><button role="tab" data-tab="report">Report</button>
+      <button role="tab" data-tab="models">Models</button><button role="tab" data-tab="maps">Maps</button><button role="tab" data-tab="top">On top</button><button role="tab" data-tab="report">Report</button>
     </nav>
     <section data-panel="models">
       <div class="field"><input id="q-models" type="search" placeholder="Search models, like prop_bench" spellcheck="false" aria-label="Search models"></div>
@@ -38,7 +38,18 @@
         <div class="list" id="entities"></div>
       </div>
     </section>
-    <section data-panel="report" hidden><div class="list" id="report"></div></section>
+    <section data-panel="top" hidden>
+      <div class="field"><button data-do="add_layer" class="primary wide">Add on top</button></div>
+      <p class="hint">Show your own MLO or map folder over this one. When its files change, it updates here by itself.</p>
+      <div class="list" id="layers"></div>
+    </section>
+    <section data-panel="report" hidden>
+      <div class="settings">
+        <label for="detail">Draw distance <output id="detail-now"></output></label><input id="detail" type="range" min="0.4" max="2" step="0.1">
+        <label for="textures">Textures</label><select id="textures"><option value="256">Low</option><option value="512">Medium</option><option value="1024">High</option><option value="4096">Full size</option></select>
+        <button id="copy">Copy report</button>
+      </div><div class="list" id="report"></div>
+    </section>
   </aside>
   <div id="center">
     <div id="tools">

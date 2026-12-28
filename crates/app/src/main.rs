@@ -11,6 +11,7 @@ mod settings;
 mod shell;
 mod stream;
 mod update;
+mod watch;
 
 use mapsmith_core::gamedir::GameDir;
 use editor::{Ask, Editor};
@@ -33,6 +34,7 @@ const HELP: &str = "mapsmith-app [FOLDER] [--at X,Y,Z] [--look YAW,PITCH] [--sho
 FOLDER is a GTA V folder, or any folder of map files such as FiveM resources.
 --shot saves one picture once everything has loaded, without opening a window.
 --codewalker names CodeWalker.Core.dll, which newer versions of the game need for their keys.
+--on-top shows another folder over the first, such as an MLO you're building. It can be used more than once.
 --script runs a file of editor commands, one JSON object a line, before the picture is taken.
 --no-update skips the update check. --update installs any update and exits. --version says which this is.";
 
@@ -44,6 +46,7 @@ struct Options {
     codewalker: Option<PathBuf>,
     no_update: bool,
     script: Option<PathBuf>,
+    on_top: Vec<PathBuf>,
 }
 
 fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
@@ -53,13 +56,14 @@ fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None, no_update: false, script: None };
+    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None, no_update: false, script: None, on_top: vec![] };
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() {
         match x.as_str() {
             "--at" => o.at = Some(numbers(a.next())?),
             "--look" => o.look = numbers(a.next())?,
             "--shot" => o.shot = Some(a.next().ok_or("--shot needs a file name")?.into()),
+            "--on-top" => o.on_top.push(a.next().ok_or("--on-top needs a folder")?.into()),
             "--script" => o.script = Some(a.next().ok_or("--script needs a file name")?.into()),
             "--no-update" => o.no_update = true,
             "--codewalker" => o.codewalker = Some(a.next().ok_or("--codewalker needs a file name")?.into()),
@@ -133,19 +137,23 @@ fn camera(o: &Options, s: &Scene) -> Camera {
 
 /// Render until streaming settles, then save the picture.
 fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
-    let lib = open(folder, o.codewalker.as_deref(), |s| eprintln!("{s}"))?;
+    let mut lib = open(folder, o.codewalker.as_deref(), |s| eprintln!("{s}"))?;
+    if !o.on_top.is_empty() {
+        lib = lib.with_layers(&o.on_top);
+        lib.layers.iter().for_each(|l| eprintln!("on top: {l:?}"));
+    }
     lib.dir.problems.iter().chain(&lib.problems).take(20).for_each(|p| eprintln!("problem: {p}"));
     eprintln!("{} maps, {} types", lib.maps.len(), lib.archetypes.len());
     let (gpu, _) = Gpu::new(&wgpu::Instance::default(), None)?;
     eprintln!("graphics: {}", gpu.adapter_name);
     let (w, h) = (1280u32, 720u32);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let scene = Scene::new(lib, gpu.bc);
     let mut r = Renderer::new(gpu, format);
+    let scene = Scene::new(lib, r.kit.clone());
     let cam = camera(o, &scene);
     let mut ed = Editor::new(scene, cam, folder, None);
     let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-    let target = r.gpu.device.create_texture(&wgpu::TextureDescriptor {
+    let target = r.kit.gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: extent,
         mip_level_count: 1,
@@ -160,26 +168,34 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
     let mut settle = |ed: &mut Editor| -> Result<std::time::Duration, String> {
         let (mut quiet, begun) = (0, Instant::now());
         loop {
+            if begun.elapsed().as_secs() > 120 {
+                return Err(format!("still waiting for {} files after two minutes", ed.scene.waiting));
+            }
+            // Software drawing is slow enough to hold up loading, so load first.
+            ed.scene.pump(&ed.cam);
+            if ed.scene.waiting > 0 {
+                quiet = 0;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
             let t = Instant::now();
             let overlay = ed.overlay();
             ed.stats = ed.scene.draw(&mut r, &view, (w, h), &ed.cam, &overlay);
             let cost = t.elapsed();
-            r.gpu.device.poll(wgpu::Maintain::Wait);
-            quiet = if ed.scene.waiting == 0 { quiet + 1 } else { 0 };
-            if quiet > 2 {
+            r.kit.gpu.device.poll(wgpu::Maintain::Wait);
+            quiet += 1;
+            if quiet > 12 {
                 return Ok(cost);
             }
-            if begun.elapsed().as_secs() > 120 {
-                return Err(format!("still waiting for {} files after two minutes", ed.scene.waiting));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     };
     let cost = settle(&mut ed)?;
     eprintln!(
         "loaded in {:.2?}: {} objects, {} triangles, {} draws, {} MB, last frame's CPU work {:.2?}",
-        start.elapsed(), ed.stats.objects, ed.stats.triangles, ed.stats.draws, ed.scene.memory() >> 20, cost
+        start.elapsed(), ed.stats.objects, ed.stats.triangles, ed.stats.draws, ed.scene.memory >> 20, cost
     );
+    let t = ed.scene.times;
+    eprintln!("ms a frame: receive {:.2}, choose {:.2}, cull {:.2}, draw {:.2}", t.receive, t.choose, t.cull, t.draw);
     if let Some(f) = &o.script {
         let aspect = w as f32 / h as f32;
         for line in std::fs::read_to_string(f).map_err(|e| e.to_string())?.lines().filter(|l| !l.trim().is_empty()) {
@@ -216,16 +232,16 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
     scene.missing.iter().take(30).for_each(|(t, a)| eprintln!("missing texture {t}, wanted by {}", scene.lib.dir.label(*a)));
     scene.failures.iter().for_each(|(why, n)| eprintln!("{n} failed: {why}"));
 
-    let buf = r.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-    let mut enc = r.gpu.device.create_command_encoder(&Default::default());
+    let buf = r.kit.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut enc = r.kit.gpu.device.create_command_encoder(&Default::default());
     enc.copy_texture_to_buffer(
         target.as_image_copy(),
         wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None } },
         extent,
     );
-    r.gpu.queue.submit([enc.finish()]);
+    r.kit.gpu.queue.submit([enc.finish()]);
     buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    r.gpu.device.poll(wgpu::Maintain::Wait);
+    r.kit.gpu.device.poll(wgpu::Maintain::Wait);
     let f = std::fs::File::create(out).map_err(|e| e.to_string())?;
     let mut png = png::Encoder::new(f, w, h);
     png.set_color(png::ColorType::Rgba);
@@ -243,6 +259,10 @@ struct View {
 enum Progress {
     Step(String),
     Done(PathBuf, Box<Result<stream::Library, String>>),
+    /// The folders on top have been read. What changed, and which one to go and look at.
+    Layers(Box<stream::Library>, HashSet<(mapsmith_core::gamedir::Kind, u32)>, Option<usize>),
+    /// Files in a folder on top have changed.
+    Touched(HashSet<(mapsmith_core::gamedir::Kind, u32)>),
     /// A newer version is out.
     Update(update::Update),
     Updated(Result<PathBuf, String>),
@@ -266,6 +286,11 @@ struct App {
     view: Option<View>,
     editor: Option<Editor>,
     folder: String,
+    /// What was opened, without anything on top.
+    base: Option<Arc<stream::Library>>,
+    layers: Vec<PathBuf>,
+    watch: watch::Watch,
+    layering: bool,
     loading: Option<String>,
     error: Option<String>,
     update: Option<update::Update>,
@@ -289,13 +314,16 @@ struct App {
 impl App {
     fn new(options: Options) -> Self {
         let (tx, rx) = channel();
-        App {
+        let app = App {
             options, settings: settings::Settings::load(), tx, rx,
             #[cfg(windows)]
             shell: None,
-            view: None, editor: None, folder: String::new(), loading: None, error: None, update: None, updating: false, asking: None, speed: 40.0,
+            view: None, editor: None, folder: String::new(), base: None, layers: vec![], watch: Default::default(), layering: false, loading: None, error: None, update: None, updating: false, asking: None, speed: 40.0,
             keys: HashSet::new(), pointer: (0.0, 0.0), pressed: None, grabbed: false, looking: false, last: Instant::now(), told: Instant::now(), frames: 0, fps: 0, fatal: None,
-        }
+        };
+        let tx = app.tx.clone();
+        app.watch.start(move |changed| tx.send(Progress::Touched(changed)).is_ok());
+        app
     }
 
     fn create(&mut self, el: &ActiveEventLoop) -> Result<View, String> {
@@ -315,6 +343,8 @@ impl App {
         if let Some(f) = surface.get_capabilities(&adapter).formats.iter().find(|f| f.is_srgb()) {
             config.format = *f;
         }
+        // Fewer frames queued up means the view follows the mouse more closely.
+        config.desired_maximum_frame_latency = 1;
         surface.configure(&gpu.device, &config);
         Ok(View { renderer: Renderer::new(gpu, config.format), window, surface, config })
     }
@@ -322,6 +352,8 @@ impl App {
     fn load(&mut self, folder: PathBuf) {
         // The old map goes first, so there's never two in memory.
         self.editor = None;
+        self.base = None;
+        self.watch.set(vec![]);
         self.error = None;
         self.folder = folder.display().to_string();
         self.loading = Some("Looking through the folder".into());
@@ -340,16 +372,37 @@ impl App {
                     self.loading = None;
                     match (*r, &self.view) {
                         (Ok(lib), Some(v)) => {
-                            let scene = Scene::new(lib, v.renderer.gpu.bc);
+                            v.renderer.kit.texture_size.store(self.settings.textures, std::sync::atomic::Ordering::Relaxed);
+                            let mut scene = Scene::new(lib, v.renderer.kit.clone());
+                            scene.lod_scale = self.settings.detail;
+                            self.base = Some(scene.lib.clone());
                             let cam = camera(&self.options, &scene);
                             self.settings.opened(folder.display().to_string());
                             self.editor = Some(Editor::new(scene, cam, &folder, self.settings.save_to.clone()));
                             self.run(el, &json!({ "do": "find", "in": "models", "text": "" }));
+                            self.layers = self.options.on_top.clone();
+                            let kept = self.settings.layers.get(&self.folder).into_iter().flatten().filter(|p| p.is_dir()).cloned();
+                            self.layers.extend(kept);
+                            self.layers.dedup();
+                            if !self.layers.is_empty() {
+                                self.stack(HashSet::new(), (!self.options.on_top.is_empty()).then_some(0));
+                            }
                         }
                         (Err(e), _) => self.error = Some(e),
                         _ => {}
                     }
                 }
+                Progress::Layers(lib, changed, look) => {
+                    self.layering = false;
+                    if let Some(e) = &mut self.editor {
+                        e.scene.replace(*lib, Some(&changed));
+                        if let Some(i) = look {
+                            e.goto_layer(i);
+                        }
+                        e.run(&json!({ "do": "find", "in": "models", "text": "" }));
+                    }
+                }
+                Progress::Touched(changed) => self.stack(changed, None),
                 Progress::Update(u) => self.update = Some(u),
                 Progress::Updated(r) => {
                     self.updating = false;
@@ -361,6 +414,31 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Read the folders on top again, off this thread, and swap them in when ready.
+    fn stack(&mut self, changed: HashSet<(mapsmith_core::gamedir::Kind, u32)>, look: Option<usize>) {
+        let Some(base) = self.base.clone() else { return };
+        self.layering = true;
+        self.watch.set(self.layers.clone());
+        let (tx, paths) = (self.tx.clone(), self.layers.clone());
+        std::thread::spawn(move || {
+            let mut changed = changed;
+            // On its first showing everything in a folder is new.
+            for p in &paths {
+                if look.is_some() || changed.is_empty() {
+                    changed.extend(watch::keys(p));
+                }
+            }
+            if let Ok(lib) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| base.with_layers(&paths))) {
+                let _ = tx.send(Progress::Layers(Box::new(lib), changed, look));
+            }
+        });
+    }
+    fn keep_layers(&mut self) {
+        self.settings.layers.insert(self.folder.clone(), self.layers.clone());
+        self.settings.layers.retain(|_, v| !v.is_empty());
+        self.settings.save();
     }
 
     fn trouble(&mut self, s: String) {
@@ -456,6 +534,24 @@ impl App {
                 }
             }
             "answer_cancel" => self.asking = None,
+            "add_layer" if self.editor.is_some() => {
+                if let Some(p) = m["path"].as_str().map(PathBuf::from).or_else(|| choose("Choose the resource folder to show on top, such as your MLO")) {
+                    let i = self.layers.iter().position(|l| *l == p).unwrap_or(self.layers.len());
+                    if i == self.layers.len() {
+                        self.layers.push(p);
+                        self.keep_layers();
+                    }
+                    self.stack(HashSet::new(), Some(i));
+                }
+            }
+            "remove_layer" => {
+                let i = m["index"].as_u64().unwrap_or(u64::MAX) as usize;
+                if i < self.layers.len() {
+                    let gone = self.layers.remove(i);
+                    self.keep_layers();
+                    self.stack(watch::keys(&gone), None);
+                }
+            }
             #[cfg(windows)]
             w @ ("ready" | "viewport" | "minimize" | "maximize" | "drag" | "resize") => {
                 let (Some(s), Some(v)) = (&mut self.shell, &self.view) else { return };
@@ -471,6 +567,11 @@ impl App {
             _ => {
                 if let Some(e) = &mut self.editor {
                     e.run(m);
+                    let now = (e.scene.lod_scale, e.scene.texture_size());
+                    if now != (self.settings.detail, self.settings.textures) {
+                        (self.settings.detail, self.settings.textures) = now;
+                        self.settings.save();
+                    }
                 }
             }
         }
@@ -483,8 +584,8 @@ impl App {
         let maximized = false;
         json!({
             "version": update::VERSION, "folder": self.folder, "loading": self.loading, "error": self.error, "recent": self.settings.recent,
-            "update": self.update.as_ref().map(|u| &u.version), "updating": self.updating, "fps": self.fps, "maximized": maximized,
-            "graphics": self.view.as_ref().map(|v| &v.renderer.gpu.adapter_name),
+            "update": self.update.as_ref().map(|u| &u.version), "updating": self.updating, "fps": self.fps, "maximized": maximized, "layering": self.layering,
+            "graphics": self.view.as_ref().map(|v| &v.renderer.kit.gpu.adapter_name),
             "confirm": self.asking.as_ref().map(|_| json!({ "text": "Some maps have changes you haven't saved.", "buttons": [["Save", "answer_save"], ["Don't save", "answer_discard"], ["Cancel", "answer_cancel"]] })),
             "map": self.editor.as_ref().map(Editor::state),
         })
@@ -522,7 +623,7 @@ impl App {
             Ok(t) => t,
             Err(wgpu::SurfaceError::OutOfMemory) => return Err("the graphics card ran out of memory".into()),
             Err(_) => {
-                v.surface.configure(&v.renderer.gpu.device, &v.config);
+                v.surface.configure(&v.renderer.kit.gpu.device, &v.config);
                 return Ok(());
             }
         };
@@ -533,7 +634,7 @@ impl App {
                 let overlay = e.overlay();
                 e.stats = e.scene.draw(&mut v.renderer, &view, size, &e.cam, &overlay);
             }
-            None => drop(v.renderer.draw(&view, size, &Camera { eye: [0.0; 3], yaw: 0.0, pitch: 0.0 }, &[], &[], 0.0)),
+            None => drop(v.renderer.draw(&view, size, &Camera { eye: [0.0; 3], yaw: 0.0, pitch: 0.0 }, &[], &[], &[], 0.0)),
         }
         out.present();
         self.frames += 1;
@@ -638,7 +739,7 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(s) => {
                 if let Some(v) = self.view.as_mut().filter(|_| s.width > 0 && s.height > 0) {
                     (v.config.width, v.config.height) = (s.width, s.height);
-                    v.surface.configure(&v.renderer.gpu.device, &v.config);
+                    v.surface.configure(&v.renderer.kit.gpu.device, &v.config);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {

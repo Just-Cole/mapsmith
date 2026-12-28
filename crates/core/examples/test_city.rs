@@ -1,5 +1,6 @@
 //! Lay out a pretend city from any folder of .ydr models, to test streaming and detail
-//! levels without the game:  cargo run --example test_city MODELS OUT [TILES]
+//! levels without the game:  cargo run --example test_city MODELS OUT [TILES [SPACING COPIES]]
+//! COPIES gives each model that many names, each loaded separately, to test many different models.
 use mapsmith_core::{drawable, gamedir::{GameDir, Kind}, hash::joaat, map::Archetype, meta_write::build, resource::Resource};
 use std::{env, fs, path::Path};
 
@@ -107,6 +108,8 @@ fn main() {
     let a: Vec<String> = env::args().collect();
     let (models, out) = (Path::new(&a[1]), Path::new(&a[2]));
     let tiles: usize = a.get(3).map_or(48, |t| t.parse().unwrap());
+    let step: f32 = a.get(4).map_or(45.0, |t| t.parse().unwrap());
+    let copies: usize = a.get(5).map_or(1, |t| t.parse().unwrap());
     fs::create_dir_all(out).unwrap();
     let dir = GameDir::scan(models, None, |_| {}).unwrap();
     let mut files = dir.all(Kind::Ydr);
@@ -117,7 +120,10 @@ fn main() {
         let d = drawable::read_ydr(&Resource::parse(&dir.load(f).unwrap()).unwrap()).unwrap();
         let base = dir.label(f.name);
         let txd = dir.all(Kind::Ytd).iter().find(|t| dir.label(t.name).starts_with(&base)).map_or(0, |t| t.name);
-        types.push(Archetype { name: f.name, texture_dictionary: txd, drawable_dictionary: 0, asset_name: f.name, lod_dist: 200.0, bounds: d.bounds, radius: d.radius, mlo_entities: vec![], rooms: vec![] });
+        for i in 0..copies {
+            let name = if i == 0 { f.name } else { joaat(&format!("{base}_{i}")) };
+            types.push(Archetype { name, texture_dictionary: txd, drawable_dictionary: 0, asset_name: f.name, lod_dist: 200.0, bounds: d.bounds, radius: d.radius, mlo_entities: vec![], rooms: vec![] });
+        }
     }
     for f in dir.all(Kind::Ytd) {
         fs::write(out.join(format!("{}.ytd", dir.label(f.name))), dir.load(&f).unwrap()).unwrap();
@@ -126,13 +132,12 @@ fn main() {
     fs::write(out.join("city.ytyp"), ytyp(&types)).unwrap();
 
     // Blocks of 4 x 4 buildings share one stand-in. Each map holds 4 x 4 blocks.
-    const STEP: f32 = 45.0;
     let blocks = tiles.div_ceil(16) * 4;
-    let at = |t: usize| (t as f32 - (blocks * 4) as f32 / 2.0) * STEP;
+    let at = |t: usize| (t as f32 - (blocks * 4) as f32 / 2.0) * step;
     let mut lods = vec![];
     for by in 0..blocks {
         for bx in 0..blocks {
-            lods.push(Ent { name: types[0].name, pos: [at(bx * 4) + STEP * 1.5, at(by * 4) + STEP * 1.5, 0.0], yaw: 0.0, scale: 8.0, lod: 4000.0, child: 250.0, parent: -1, level: 1, kids: 16 });
+            lods.push(Ent { name: types[0].name, pos: [at(bx * 4) + step * 1.5, at(by * 4) + step * 1.5, 0.0], yaw: 0.0, scale: 8.0, lod: 4000.0, child: 250.0, parent: -1, level: 1, kids: 16 });
         }
     }
     fs::write(out.join("city_lod.ymap"), ymap("city_lod", 0, &lods, 4000.0)).unwrap();

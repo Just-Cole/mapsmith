@@ -16,7 +16,7 @@ document.addEventListener('mousedown', e => {
 });
 document.addEventListener('contextmenu', e => { if (e.target.tagName !== 'INPUT') e.preventDefault(); });
 document.addEventListener('keydown', e => {
-  const typing = e.target.tagName === 'INPUT', k = e.key.toLowerCase();
+  const typing = e.target.tagName === 'INPUT' && e.target.type !== 'range', k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey) {
     const c = { s: 'save', o: 'open', d: 'duplicate' }[k] || (!typing && { z: e.shiftKey ? 'redo' : 'undo', y: 'redo' }[k]);
     if (c) { e.preventDefault(); act(c); } else if ('rfgpu'.includes(k) || (k === 'a' && !typing)) e.preventDefault();
@@ -52,6 +52,19 @@ const addMap = () => { act('new_map', { name: $('new-name').value }); $('new-nam
 $('new-map').onclick = addMap;
 $('new-name').onkeydown = e => { if (e.key === 'Enter') addMap(); };
 $('goto').onkeydown = e => { if (e.key === 'Enter') { act('goto', { at: e.target.value }); e.target.blur(); } };
+$('layers').onclick = e => { const b = e.target.closest('[data-layer]'); if (b) act(b.dataset.what, { index: +b.dataset.layer }); };
+$('detail').oninput = e => act('detail', { value: +e.target.value });
+$('textures').onchange = e => act('textures', { value: +e.target.value });
+$('copy').onclick = () => {
+  const m = S.map, s = m.stats, t = document.createElement('textarea');
+  t.value = [`Mapsmith ${S.version}`, `Graphics: ${S.graphics}, ${s.memory} MB used`, `Folder: ${S.folder}`, `On top: ${m.layers.map(l => l.name).join(', ') || 'nothing'}`,
+    `${S.fps} fps, ${s.objects} objects, ${s.triangles} triangles, ${s.draws} draws, ${s.waiting} still loading`,
+    `Milliseconds a frame: loading ${m.times[0]}, choosing ${m.times[1]}, culling ${m.times[2]}, drawing ${m.times[3]}`,
+    `Draw distance ${m.detail.toFixed(1)}, textures ${m.textures}, window ${innerWidth} x ${innerHeight}`, `At ${m.eye.join(', ')}`,
+    `Missing textures (${m.missingCount}):`, ...m.missing.map(([a, b]) => `  ${a} in ${b}`), `Files that didn't open (${m.problems.length}):`, ...m.problems.map(p => '  ' + p)].join('\n');
+  document.body.append(t); t.select(); const ok = document.execCommand('copy'); t.remove();
+  $('copy').textContent = ok ? 'Copied' : "Couldn't copy"; setTimeout(() => $('copy').textContent = 'Copy report', 2000);
+};
 $('update').onclick = () => act('update');
 $('recent').onclick = e => { const r = e.target.closest('[data-path]'); if (r) act('open', { path: r.dataset.path }); };
 
@@ -124,9 +137,14 @@ function drawMap(m) {
     const sel = m.selected;
     put($('entities'), f.list.map(x => `<button class="row${sel && sel.map === openMap && sel.index === x.index ? ' on' : ''}" data-index="${x.index}"><span>${esc(x.name)}</span><small>${x.index}</small></button>`).join('') + (f.total > f.list.length ? `<p class="empty">Showing ${f.list.length} of ${f.total.toLocaleString()}. Search to narrow it.</p>` : '') || '<p class="empty">Nothing in this map.</p>');
   }
-  put($('report'), (m.missingCount ? `<h2>${m.missingCount} missing textures nearby</h2>` + m.missing.map(([t, by]) => `<div>${esc(t)} <small>in ${esc(by)}</small></div>`).join('') : '<p>No missing textures so far.</p>')
+  put($('layers'), (S.layering ? '<p class="empty">Reading the folders</p>' : '') + m.layers.map((l, i) => `<div class="layer"><b>${esc(l.name)}</b><small>${l.models} model types, ${l.maps} maps</small>${
+    l.problem ? `<small class="bad">${esc(l.problem)}</small>` : ''}${l.placed ? '' : '<small>Nothing in it says where it goes. Find it under Models and click the map to place it.</small>'}
+    <div>${l.placed ? `<button data-what="goto_layer" data-layer="${i}">Go to it</button>` : ''}<button data-what="remove_layer" data-layer="${i}">Remove</button></div></div>`).join(''));
+  if (document.activeElement !== $('detail')) $('detail').value = m.detail;
+  $('detail-now').textContent = Math.round(m.detail * 100) + '%'; $('textures').value = m.textures;
+  put($('report'), (m.searching ? `<p>Searching every texture file for missing ones, ${Math.round(m.searching[0] / m.searching[1] * 100)}%</p>` : '') + (m.missingCount ? `<h2>${m.missingCount} missing textures nearby</h2>` + m.missing.map(([t, by]) => `<div>${esc(t)} <small>in ${esc(by)}</small></div>`).join('') : '<p>No missing textures so far.</p>')
     + (m.problems.length ? '<h2>Files that didn\'t open</h2>' + m.problems.map(p => `<div>${esc(p)}</div>`).join('') : '')
-    + `<h2>Graphics</h2><div>${esc(S.graphics || '')}, using ${s.memory} MB</div>`);
+    + `<h2>Graphics</h2><div>${esc(S.graphics || '')}, using ${s.memory} MB<br>${s.draws.toLocaleString()} draws a frame</div>`);
   inspector(m.selected);
 }
 

@@ -2,7 +2,7 @@
 //! object (full detail or a stand-in) to draw.
 
 use crate::map::{Archetype, Entity, Ymap};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const ORPHAN: i32 = 5;
@@ -20,7 +20,8 @@ pub struct MapInfo {
 /// One object to draw, in world space.
 #[derive(Clone, Copy, Debug)]
 pub struct Visible {
-    pub archetype: u32,
+    /// A small number standing for the archetype. See `World::kinds`.
+    pub kind: u32,
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub scale: [f32; 2],
@@ -29,22 +30,52 @@ pub struct Visible {
     pub source: (u32, u32),
 }
 
+/// What choosing needs to know about an entity, kept small because there are so many.
 struct Node {
+    position: [f32; 3],
+    /// How far away it shows, and how close before its children take over.
+    reach: f32,
+    child_reach: f32,
+    kind: u32,
+    /// Children are `links[first..first + count]`.
+    first: u32,
+    count: u32,
+    /// Fewer loaded than this and the stand-in stays.
+    wanted: u32,
+    parent: u32,
     source: (u32, u32),
-    entity: Entity,
-    children: Vec<usize>,
-    parent: Option<usize>,
+    rotation: [f32; 4],
+    scale: [f32; 2],
+}
+const NONE: u32 = u32::MAX;
+
+/// An object inside an interior, relative to it.
+struct Inside {
+    position: [f32; 3],
+    rotation: [f32; 4],
+    scale: [f32; 2],
+    reach: f32,
+    kind: u32,
 }
 
 #[derive(Default)]
 pub struct World {
     pub maps: HashMap<u32, MapInfo>,
     pub archetypes: HashMap<u32, Archetype>,
+    /// Maps to keep loaded wherever the camera is.
+    pub pinned: Vec<u32>,
     loaded: HashMap<u32, Arc<Ymap>>,
     nodes: Vec<Node>,
-    roots: Vec<usize>,
+    links: Vec<u32>,
+    roots: Vec<u32>,
     start: HashMap<u32, usize>,
+    /// Archetype name for each kind.
+    pub kinds: Vec<u32>,
+    kind_of: HashMap<u32, u32>,
+    interiors: Vec<Option<Arc<Vec<Inside>>>>,
     stale: bool,
+    /// Goes up whenever `select` could give a different answer from the same place.
+    pub revision: u64,
 }
 
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -72,15 +103,13 @@ impl World {
     }
 
     /// Maps the camera is inside the streaming range of, plus their parents.
-    pub fn wanted_maps(&self, eye: [f32; 3]) -> Vec<u32> {
-        let mut out = Vec::new();
-        for m in self.maps.values() {
-            if !m.scripted && (0..3).all(|i| eye[i] >= m.extents[0][i] && eye[i] <= m.extents[1][i]) {
-                let mut next = Some(m);
-                while let Some(m) = next.filter(|m| !out.contains(&m.name) && out.len() < self.maps.len()) {
-                    out.push(m.name);
-                    next = self.maps.get(&m.parent);
-                }
+    pub fn wanted_maps(&self, eye: [f32; 3]) -> HashSet<u32> {
+        let mut out = HashSet::new();
+        let near = self.maps.values().filter(|m| !m.scripted && (0..3).all(|i| eye[i] >= m.extents[0][i] && eye[i] <= m.extents[1][i])).map(|m| m.name);
+        for name in near.chain(self.pinned.iter().copied()) {
+            let mut next = self.maps.get(&name);
+            while let Some(m) = next.filter(|m| out.insert(m.name)) {
+                next = self.maps.get(&m.parent);
             }
         }
         out
@@ -94,46 +123,114 @@ impl World {
         self.stale = true;
     }
     /// Drop maps that aren't in `keep`.
-    pub fn retain(&mut self, keep: &[u32]) {
+    pub fn retain(&mut self, keep: &HashSet<u32>) {
         let n = self.loaded.len();
         self.loaded.retain(|k, _| keep.contains(k));
         self.stale |= n != self.loaded.len();
     }
 
+    /// The small number for an archetype, given out as they're met.
+    pub fn kind(&mut self, archetype: u32) -> u32 {
+        if let Some(k) = self.kind_of.get(&archetype) {
+            return *k;
+        }
+        let k = self.kinds.len() as u32;
+        self.kinds.push(archetype);
+        self.kind_of.insert(archetype, k);
+        self.interiors.push(None);
+        let inside = self.archetypes.get(&archetype).filter(|a| !a.mlo_entities.is_empty()).map(|a| a.mlo_entities.clone());
+        if let Some(list) = inside {
+            let v = list
+                .iter()
+                .map(|e| Inside { position: e.position, rotation: e.rotation, scale: [e.scale_xy, e.scale_z], reach: self.reach(e).0, kind: self.kind(e.archetype) })
+                .collect();
+            self.interiors[k as usize] = Some(Arc::new(v));
+        }
+        k
+    }
+
+    /// The same, for something that may never have come up.
+    pub fn kind_if_met(&self, archetype: u32) -> Option<u32> {
+        self.kind_of.get(&archetype).copied()
+    }
+
+    /// Swap in new type definitions, keeping the loaded maps.
+    pub fn redefine(&mut self, maps: HashMap<u32, MapInfo>, archetypes: HashMap<u32, Archetype>) {
+        (self.maps, self.archetypes) = (maps, archetypes);
+        self.kinds.clear();
+        self.kind_of.clear();
+        self.interiors.clear();
+        self.stale = true;
+    }
+    /// Drop one map, so it's read again.
+    pub fn forget(&mut self, map: u32) {
+        self.stale |= self.loaded.remove(&map).is_some();
+    }
+
+    fn reach(&self, e: &Entity) -> (f32, f32) {
+        let own = if e.lod_dist > 0.0 { e.lod_dist } else { self.archetypes.get(&e.archetype).map_or(100.0, |a| a.lod_dist) };
+        (own, if e.child_lod_dist < 0.0 { own * 0.5 } else { e.child_lod_dist })
+    }
+
+    fn node(&mut self, source: (u32, u32), e: &Entity) -> Node {
+        let (reach, child_reach) = self.reach(e);
+        Node {
+            position: e.position, reach, child_reach, kind: self.kind(e.archetype), first: 0, count: 0, wanted: e.num_children, parent: NONE, source,
+            rotation: e.rotation, scale: [e.scale_xy, e.scale_z],
+        }
+    }
+
     /// Join entities to their stand-ins, which may be in the same map or its parent.
     fn link(&mut self) {
         self.stale = false;
+        self.revision += 1;
         self.nodes.clear();
         self.roots.clear();
-        let mut start = HashMap::new();
-        for (name, m) in &self.loaded {
-            start.insert(*name, self.nodes.len());
-            self.nodes.extend(m.entities.iter().enumerate().map(|(i, e)| Node { source: (*name, i as u32), entity: e.clone(), children: vec![], parent: None }));
-        }
-        for (name, m) in &self.loaded {
-            let base = start[name];
+        self.start.clear();
+        let mut maps: Vec<(u32, Arc<Ymap>)> = self.loaded.iter().map(|(k, v)| (*k, v.clone())).collect();
+        maps.sort_by_key(|m| m.0);
+        let mut nodes = Vec::with_capacity(maps.iter().map(|m| m.1.entities.len()).sum());
+        for (name, m) in &maps {
+            self.start.insert(*name, nodes.len());
             for (i, e) in m.entities.iter().enumerate() {
-                let p = usize::try_from(e.parent_index).ok();
-                let same = p.filter(|p| *p < m.entities.len() && e.flags & LOD_IN_PARENT_MAP == 0).filter(|p| {
-                    let l = m.entities[*p].lod_level;
+                nodes.push(self.node((*name, i as u32), e));
+            }
+        }
+        for (name, m) in &maps {
+            let base = self.start[name];
+            let up = self.loaded.get(&m.parent).filter(|_| m.parent != *name).map(|p| (self.start[&m.parent], p.entities.len()));
+            for (i, e) in m.entities.iter().enumerate() {
+                let Ok(p) = usize::try_from(e.parent_index) else { continue };
+                let same = p < m.entities.len() && e.flags & LOD_IN_PARENT_MAP == 0 && {
+                    let l = m.entities[p].lod_level;
                     l > e.lod_level && !(l == ORPHAN && e.lod_level != ORPHAN)
-                });
-                let up = self.loaded.get(&m.parent).filter(|_| m.parent != *name);
-                let parent = match (same, up, p) {
-                    (Some(p), _, _) => Some(base + p),
-                    (None, Some(pm), Some(p)) if p < pm.entities.len() => Some(start[&m.parent] + p),
-                    _ => None,
                 };
-                match parent {
-                    Some(p) => {
-                        self.nodes[p].children.push(base + i);
-                        self.nodes[base + i].parent = Some(p);
-                    }
-                    None => self.roots.push(base + i),
+                let parent = if same { Some(base + p) } else { up.filter(|u| p < u.1).map(|u| u.0 + p) };
+                if let Some(p) = parent {
+                    nodes[base + i].parent = p as u32;
+                    nodes[p].count += 1;
                 }
             }
         }
-        self.start = start;
+        // Lay the children out in runs: sizes, then starts, then fill.
+        let mut at = 0;
+        for n in &mut nodes {
+            n.first = at;
+            at += n.count;
+            n.count = 0;
+        }
+        self.links = vec![0; at as usize];
+        for i in 0..nodes.len() {
+            let p = nodes[i].parent;
+            if p == NONE {
+                self.roots.push(i as u32);
+            } else {
+                let p = &mut nodes[p as usize];
+                self.links[(p.first + p.count) as usize] = i as u32;
+                p.count += 1;
+            }
+        }
+        self.nodes = nodes;
     }
 
     pub fn map(&self, name: u32) -> Option<&Arc<Ymap>> {
@@ -146,7 +243,7 @@ impl World {
             self.link();
         }
         let n = self.nodes.get(self.start.get(&map)? + index as usize)?;
-        n.parent.map(|p| self.nodes[p].source)
+        self.nodes.get(n.parent as usize).map(|p| p.source)
     }
 
     /// Names of the maps loaded now.
@@ -162,29 +259,43 @@ impl World {
         }
         let Some(m) = self.loaded.get_mut(&map) else { return };
         if (index as usize) < m.entities.len() {
-            change(&mut Arc::make_mut(m).entities[index as usize]);
-            if let Some(n) = self.start.get(&map).and_then(|s| self.nodes.get_mut(s + index as usize)) {
-                change(&mut n.entity);
+            let e = &mut Arc::make_mut(m).entities[index as usize];
+            change(e);
+            let e = e.clone();
+            if let Some(i) = self.start.get(&map).map(|s| s + index as usize).filter(|i| *i < self.nodes.len()) {
+                let new = self.node((map, index), &e);
+                let old = &mut self.nodes[i];
+                *old = Node { first: old.first, count: old.count, parent: old.parent, ..new };
             }
+            self.revision += 1;
         }
     }
 
-    /// Choose what to draw. `ready` says whether an archetype's model is loaded, and is asked
+    /// Choose what to draw. `ready` says whether a kind's model is loaded, and is asked
     /// about everything that ought to be on screen. A stand-in stays until every object that
     /// replaces it is ready, so the ground never blinks out while streaming.
     pub fn select(&mut self, eye: [f32; 3], lod_scale: f32, ready: &mut dyn FnMut(u32, f32) -> bool) -> Vec<Visible> {
         if self.stale {
             self.link();
         }
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(4096);
         let mut s = Select { w: self, eye, scale: lod_scale, ready, out: &mut out };
         for &r in &s.w.roots {
-            let n = &s.w.nodes[r];
-            if dist(n.entity.position, eye) <= s.reach(&n.entity).0 {
-                s.visit(r, 0);
+            let n = &s.w.nodes[r as usize];
+            if s.within(n, n.reach) {
+                s.visit(n, 0);
             }
         }
         out
+    }
+
+    /// Bring joins up to date. Returns true if they were out of date.
+    pub fn refresh(&mut self) -> bool {
+        let was = self.stale;
+        if was {
+            self.link();
+        }
+        was
     }
 }
 
@@ -196,65 +307,47 @@ struct Select<'a> {
     out: &'a mut Vec<Visible>,
 }
 
-impl Select<'_> {
-    /// How far away an entity shows, and how close before its children take over.
-    fn reach(&self, e: &Entity) -> (f32, f32) {
-        let own = if e.lod_dist > 0.0 { e.lod_dist } else { self.w.archetypes.get(&e.archetype).map_or(100.0, |a| a.lod_dist) };
-        let child = if e.child_lod_dist < 0.0 { own * 0.5 } else { e.child_lod_dist };
-        (own * self.scale, child * self.scale)
+impl<'a> Select<'a> {
+    fn within(&self, n: &Node, reach: f32) -> bool {
+        let (p, e, r) = (n.position, self.eye, reach * self.scale);
+        (p[0] - e[0]).powi(2) + (p[1] - e[1]).powi(2) + (p[2] - e[2]).powi(2) <= r * r
     }
 
     /// Returns false when something under here isn't loaded and left a gap.
-    fn visit(&mut self, i: usize, depth: u32) -> bool {
+    fn visit(&mut self, n: &'a Node, depth: u32) -> bool {
         let w = self.w;
-        let n = &w.nodes[i];
-        let d = dist(n.entity.position, self.eye);
-        let whole = !n.children.is_empty() && n.children.len() >= n.entity.num_children as usize && depth < 16;
-        let near = whole
-            && (d <= self.reach(&n.entity).1
-                || n.children.iter().any(|c| {
-                    let e = &w.nodes[*c].entity;
-                    dist(e.position, self.eye) <= self.reach(e).0
-                }));
-        if near {
-            let mark = self.out.len();
-            // Visit them all, even after a miss, so every model gets requested.
-            let ok = n.children.iter().fold(true, |ok, c| self.visit(*c, depth + 1) && ok);
-            if ok {
-                return true;
+        if n.count > 0 && n.count >= n.wanted && depth < 16 {
+            let children = &w.links[n.first as usize..(n.first + n.count) as usize];
+            let near = self.within(n, n.child_reach) || children.iter().any(|c| self.within(&w.nodes[*c as usize], w.nodes[*c as usize].reach));
+            if near {
+                let mark = self.out.len();
+                // Visit them all, even after a miss, so every model gets requested.
+                let ok = children.iter().fold(true, |ok, c| self.visit(&w.nodes[*c as usize], depth + 1) && ok);
+                if ok {
+                    return true;
+                }
+                let d = dist(n.position, self.eye);
+                if (self.ready)(n.kind, d) {
+                    self.out.truncate(mark);
+                    self.push(n, d);
+                    return true;
+                }
+                return false;
             }
-            if (self.ready)(n.entity.archetype, d) {
-                self.out.truncate(mark);
-                self.push(n, d);
-                return true;
-            }
-            return false;
         }
-        self.leaf(n, d)
-    }
-
-    fn leaf(&mut self, n: &Node, d: f32) -> bool {
-        let w = self.w;
-        let e = &n.entity;
-        if let Some(a) = w.archetypes.get(&e.archetype).filter(|a| !a.mlo_entities.is_empty()) {
-            for c in &a.mlo_entities {
-                let v = rotate(e.rotation, c.position);
-                let position = std::array::from_fn(|i| e.position[i] + v[i]);
+        let d = dist(n.position, self.eye);
+        if let Some(inside) = &w.interiors[n.kind as usize] {
+            for c in inside.iter() {
+                let v = rotate(n.rotation, c.position);
+                let position = std::array::from_fn(|i| n.position[i] + v[i]);
                 let cd = dist(position, self.eye);
-                if cd <= self.reach(c).0 && (self.ready)(c.archetype, cd) {
-                    self.out.push(Visible {
-                        archetype: c.archetype,
-                        position,
-                        rotation: quat_mul(e.rotation, c.rotation),
-                        scale: [c.scale_xy, c.scale_z],
-                        distance: cd,
-                        source: n.source,
-                    });
+                if cd <= c.reach * self.scale && (self.ready)(c.kind, cd) {
+                    self.out.push(Visible { kind: c.kind, position, rotation: quat_mul(n.rotation, c.rotation), scale: c.scale, distance: cd, source: n.source });
                 }
             }
             return true;
         }
-        let ok = (self.ready)(e.archetype, d);
+        let ok = (self.ready)(n.kind, d);
         if ok {
             self.push(n, d);
         }
@@ -262,8 +355,7 @@ impl Select<'_> {
     }
 
     fn push(&mut self, n: &Node, distance: f32) {
-        let e = &n.entity;
-        self.out.push(Visible { archetype: e.archetype, position: e.position, rotation: e.rotation, scale: [e.scale_xy, e.scale_z], distance, source: n.source });
+        self.out.push(Visible { kind: n.kind, position: n.position, rotation: n.rotation, scale: n.scale, distance, source: n.source });
     }
 }
 
@@ -281,7 +373,9 @@ mod tests {
         Arc::new(Ymap { name: 0, parent, flags: 0, streaming_extents: [[0.0; 3]; 2], entities_extents: [[0.0; 3]; 2], entities })
     }
     fn seen(w: &mut World, x: f32, missing: &[u32]) -> Vec<u32> {
-        let mut v: Vec<u32> = w.select([x, 0.0, 0.0], 1.0, &mut |a, _| !missing.contains(&a)).iter().map(|v| v.archetype).collect();
+        w.refresh();
+        let kinds = w.kinds.clone();
+        let mut v: Vec<u32> = w.select([x, 0.0, 0.0], 1.0, &mut |k, _| !missing.contains(&kinds[k as usize])).iter().map(|v| kinds[v.kind as usize]).collect();
         v.sort();
         v
     }
@@ -307,7 +401,7 @@ mod tests {
         let mut w = world();
         assert_eq!(seen(&mut w, 10.0, &[21]), [10]);
         assert_eq!(seen(&mut w, 10.0, &[10, 21]), [20], "with no stand-in, show what there is");
-        w.retain(&[1]);
+        w.retain(&HashSet::from([1]));
         assert_eq!(seen(&mut w, 10.0, &[]), [10], "children not streamed in yet");
     }
 
@@ -334,8 +428,8 @@ mod tests {
         w.maps.insert(1, m(1, 0, 1.0));
         w.maps.insert(2, m(2, 1, 100.0));
         w.maps.insert(3, m(3, 0, 10.0));
-        let mut v = w.wanted_maps([50.0, 0.0, 0.0]);
-        v.sort();
-        assert_eq!(v, [1, 2]);
+        assert_eq!(w.wanted_maps([50.0, 0.0, 0.0]), HashSet::from([1, 2]));
+        w.pinned = vec![3];
+        assert_eq!(w.wanted_maps([50.0, 0.0, 0.0]), HashSet::from([1, 2, 3]));
     }
 }

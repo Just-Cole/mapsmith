@@ -40,6 +40,12 @@ fn kind_of(path: &str) -> Option<(Kind, &str)> {
     Some((k, stem))
 }
 
+/// What a file would be known as, if it's something we index.
+pub fn key_of(path: &Path) -> Option<(Kind, u32)> {
+    let name = path.file_name()?.to_string_lossy();
+    kind_of(&name).map(|(k, stem)| (k, name_hash(stem)))
+}
+
 #[derive(Clone, Debug)]
 pub struct Asset {
     pub name: u32,
@@ -47,15 +53,18 @@ pub struct Asset {
     /// File on disk: the asset itself, or the outermost archive holding it.
     disk: usize,
     inside: Option<rpf::File>,
+    /// Load order. Higher overrides lower.
+    pub order: u32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct GameDir {
     disks: Vec<PathBuf>,
     keys: Option<Arc<Keys>>,
     assets: HashMap<(Kind, u32), Asset>,
     /// Every parent list there is, in load order. They add up instead of overriding.
     parents: Vec<Asset>,
+    count: u32,
     pub names: HashMap<u32, String>,
     /// Archives that couldn't be read, and why.
     pub problems: Vec<String>,
@@ -117,6 +126,31 @@ impl GameDir {
         found.sort_by_cached_key(|(rel, _)| (rank(rel, &dlc), rel.clone()));
 
         let mut g = GameDir { keys, ..Default::default() };
+        g.take_in(found, &mut progress);
+        Ok(g)
+    }
+
+    /// Put another folder's files over these, as a FiveM resource goes over the game.
+    pub fn add_folder(&mut self, root: &Path) -> Result<()> {
+        let other = GameDir::scan(root, self.keys.clone(), |_| {})?;
+        let (disks, count) = (self.disks.len(), self.count);
+        let shift = |mut a: Asset| {
+            a.disk += disks;
+            a.order += count;
+            a
+        };
+        self.disks.extend(other.disks);
+        self.count += other.count;
+        self.names.extend(other.names);
+        self.assets.extend(other.assets.into_iter().map(|(k, a)| (k, shift(a))));
+        // First mention wins among parents, so the newcomer goes in front.
+        self.parents.splice(0..0, other.parents.into_iter().map(shift));
+        self.problems.extend(other.problems);
+        Ok(())
+    }
+
+    fn take_in(&mut self, found: Vec<(String, PathBuf)>, progress: &mut impl FnMut(&str)) {
+        let g = self;
         for (rel, path) in found {
             let disk = g.disks.len();
             g.disks.push(path.clone());
@@ -136,19 +170,20 @@ impl GameDir {
                 Err(e) => g.problems.push(format!("{rel}: {e}")),
             }
         }
-        Ok(g)
     }
 
     fn add(&mut self, path: &str, disk: usize, inside: Option<rpf::File>) {
         if let Some((kind, stem)) = kind_of(path) {
             let stem = stem.to_ascii_lowercase();
             let name = name_hash(&stem);
+            self.count += 1;
+            let asset = Asset { name, kind, disk, inside, order: self.count };
             if kind == Kind::Parents {
-                self.parents.push(Asset { name, kind, disk, inside });
+                self.parents.push(asset);
                 return;
             }
             self.names.insert(name, stem);
-            self.assets.insert((kind, name), Asset { name, kind, disk, inside });
+            self.assets.insert((kind, name), asset);
         }
     }
 
@@ -171,8 +206,11 @@ impl GameDir {
     pub fn find(&self, kind: Kind, name: u32) -> Option<&Asset> {
         self.assets.get(&(kind, name))
     }
+    /// Everything of one kind, in load order.
     pub fn all(&self, kind: Kind) -> Vec<Asset> {
-        self.assets.values().filter(|a| a.kind == kind).cloned().collect()
+        let mut v: Vec<Asset> = self.assets.values().filter(|a| a.kind == kind).cloned().collect();
+        v.sort_by_key(|a| a.order);
+        v
     }
     pub fn len(&self) -> usize {
         self.assets.len()
@@ -186,6 +224,24 @@ impl GameDir {
             Some(f) => rpf::extract(&mut fs::File::open(&self.disks[a.disk])?, f, self.keys.as_deref()),
         }
     }
+    /// Names of the textures in a dictionary, unpacking no more of the file than that takes.
+    pub fn texture_names(&self, a: &Asset) -> Result<Vec<u32>> {
+        crate::texture::names(&self.load(a)?)
+    }
+
+    /// Every (kind, name) here.
+    pub fn keys(&self) -> impl Iterator<Item = (Kind, u32)> + '_ {
+        self.assets.keys().copied()
+    }
+
+    /// Something that changes when the set of files does, to tell if a saved index still fits.
+    pub fn fingerprint(&self) -> u64 {
+        self.assets.values().map(|a| {
+            let size = a.inside.as_ref().map_or(0, |f| f.offset);
+            (a.name as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(size.wrapping_mul(31)).rotate_left(a.kind as u32 * 7)
+        }).fold(0, u64::wrapping_add)
+    }
+
     pub fn label(&self, h: u32) -> String {
         crate::meta::label(h, &self.names)
     }
@@ -194,6 +250,24 @@ impl GameDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_on_top_win() {
+        let base = std::env::temp_dir().join(format!("mapsmith-dirs-{}", std::process::id()));
+        let (a, b) = (base.join("game"), base.join("mine/stream"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("one.ydr"), "game one").unwrap();
+        fs::write(a.join("two.ydr"), "game two").unwrap();
+        fs::write(b.join("two.ydr"), "my two").unwrap();
+        fs::write(b.join("three.ydr"), "my three").unwrap();
+        let mut g = GameDir::scan(&a, None, |_| {}).unwrap();
+        g.add_folder(&base.join("mine")).unwrap();
+        let read = |n: &str| String::from_utf8(g.load(g.find(Kind::Ydr, name_hash(n)).unwrap()).unwrap()).unwrap();
+        assert_eq!([read("one"), read("two"), read("three")], ["game one", "my two", "my three"]);
+        assert_eq!(g.all(Kind::Ydr).last().unwrap().order, 4);
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn later_content_wins() {

@@ -262,7 +262,15 @@ fn reads_real_files() {
                 }
                 d.textures
             }
-            "ytd" => texture::read_ytd(&res).unwrap(),
+            "ytd" => {
+                let list = texture::read_ytd(&res).unwrap();
+                let mut a: Vec<u32> = list.iter().map(|t| t.hash()).collect();
+                let mut b = texture::names(&std::fs::read(&p).unwrap()).unwrap();
+                a.sort();
+                b.sort();
+                assert_eq!(a, b, "{p:?}");
+                list
+            }
             "ymap" => {
                 map::read_ymap(&res).unwrap();
                 let list = map::read_ymap(&res).unwrap().entities;
