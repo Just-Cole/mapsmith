@@ -4,7 +4,8 @@ A replacement for CodeWalker, written in Rust: fly around the whole GTA V map, o
 file in the game, and edit maps for FiveM and single player.
 
 It's early. It opens a real GTA V Legacy install, streams the map with detail levels, and can
-select, move, turn, place, swap and delete objects, with undo. It can also show your own MLO
+select, move, turn, place, swap and delete objects, with undo. You can go inside an interior
+(MLO) and edit its objects, rooms and doorways, and make its collision. It can also show your own MLO
 or map folder on top of the game's map, and update the view whenever you export again.
 
 **Keep a copy of anything you care about.** Saved maps are read back and checked before they
@@ -15,8 +16,8 @@ the game yet.
 
 1. Prove it on more PCs, and fix what that turns up.
 2. Normal maps, tree tints, better water, and the finer points of DLC loading.
-3. Interiors in the app itself: click and move what's inside an MLO. The AI server can already edit them.
-4. Collision for new interiors, paths, navigation meshes and the archive explorer.
+3. The base game's own map collision, collision for props in ordinary maps, and MLO entity sets.
+4. Paths, navigation meshes and the archive explorer.
 
 ## What works
 
@@ -26,10 +27,10 @@ the game yet.
 | `.ytd` textures | DXT1/3/5, BC4/5/7, uncompressed | export to `.dds` |
 | `.ymap` placements | every field, using the schema inside the file | add, delete and change entities, or make a new map |
 | `.ytyp` types | every field, including MLO rooms and entities | new types for your models; make and change MLOs, rooms, portals |
+| `.ybn` collision | every shape, materials, and what's inside models | new files with materials and rooms |
 | `.rpf` archives | encrypted and not, nested | yes, unencrypted |
 
-Not yet: `.ybn` collision,
-GTA V Enhanced files (this targets Legacy), and skeletons.
+Not yet: GTA V Enhanced files (this targets Legacy), and skeletons.
 
 ## Get it
 
@@ -49,10 +50,12 @@ Mapsmith looks for a new version when it starts and asks before updating. Start 
 | | |
 |---|---|
 | Look, fly | drag with the right button; W A S D, Q and E for down and up, Shift for faster, scroll for speed |
-| Select | click an object |
+| Select | click an object. Shift+click adds to it, and Shift+drag takes everything in a box |
 | Move, rotate | 2 or 3, then drag the handles. X steps by 0.25 m and 15° |
 | Add | pick a model on the left, then click the map |
 | Drop, focus, duplicate, delete | G, F, Ctrl+D, Del |
+| Go inside an MLO, come out | select it and press Enter, then Esc |
+| Show collision | C |
 | Undo, redo, save | Ctrl+Z, Ctrl+Y, Ctrl+S |
 
 Maps that are loose files are saved where they are. New maps, and changed copies of the game's
@@ -66,6 +69,21 @@ click the map to place it. Files in that folder win over the game's own, and whe
 the view updates by itself within a few seconds. The folder is remembered for next time.
 
 `Mapsmith.exe "C:\path\to\GTA V" --on-top C:\server\resources\my_mlo` does the same.
+
+### Build and edit MLOs
+
+Select an interior and press Enter, or choose **Edit inside**. Now clicks select what's inside
+it, and models you place go into it. The **Inside** tab lists its rooms and doorways (portals):
+pick one to drag its handles or type its size. To start a new one, stand where it should go,
+type a name under **Maps** and choose **Add MLO**.
+
+**Make collision** makes walls and floors solid, following the shape of every object whose model
+isn't solid already, with materials guessed from the texture names. Save writes the `.ytyp`,
+`.ymap`, `.ybn` and `fxmanifest.lua` to your resource folder.
+
+For something very detailed, simple collision made in Blender is still kinder to the game. The
+`.ybn` files have been read back with CodeWalker's code but are new to the game itself, so try
+them on a test server first.
 
 ### Let an AI edit
 
@@ -84,8 +102,7 @@ these coordinates, using the game's own props".
 4. Tell the AI which resource folder to use, and add the same folder with **Add on top** to watch it work.
 
 It writes only to that folder, reads every file back before keeping it, and can undo what it did.
-It can't make new geometry or collision yet, so floors need models that already have
-collision. Interiors it makes have been read back with CodeWalker's code but are new to the
+It can make collision, but not new models. Interiors it makes have been read back with CodeWalker's code but are new to the
 game itself, so try them on a test server first.
 
 ### If it's slow, or something is missing

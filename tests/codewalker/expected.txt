@@ -13,3 +13,13 @@ codewalker re-saved it: 1358 bytes
 == test_place.ymap
 name test_place flags 0 content 9 extents X:-210 Y:-110 Z:-280..X:410 Y:510 Z:340
   MLO test_int X:100 Y:200 Z:30 exits 1
+== test_int.ybn
+ GeometryBVH 6668 polygons 1 materials, trees 1
+ floor: Triangle at 0.0, WOOD_SOLID_SMALL, room 1
+ corner: Triangle at 0.0, WOOD_SOLID_SMALL, room 1
+ box: Box at 1.5, WOOD_SOLID_SMALL, room 1
+ sphere: Sphere at 1.5, WOOD_SOLID_SMALL, room 1
+ capsule: Capsule at 2.5, WOOD_SOLID_SMALL, room 1
+ cylinder: Cylinder at 2.0, WOOD_SOLID_SMALL, room 1
+ beside: nothing
+codewalker re-saved it: yes

@@ -93,6 +93,8 @@ footer.bad{background:#a1260d}
 @media(max-width:1250px){#left{width:230px}#right{width:236px}#tools button{padding:0 7px}#tools i{margin:0 2px}}
 @media(max-width:1080px){#left{width:200px}#right{width:220px}#goto{display:none}.nums{gap:4px}.nums input{padding:0 4px}}
 
+#left .new{flex-wrap:wrap}.new button{flex:1}.new button:not(.primary){border:1px solid var(--line)}
+@media(max-width:1080px){nav button{padding:0 3px}}
 #left .scroll{flex:1;overflow:auto;min-height:0}
 #left .head{display:flex;align-items:center;justify-content:space-between;padding:10px 12px 4px}
 #left .head h2{margin:0;font-size:12px;font-weight:600;color:var(--dim)}

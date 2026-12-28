@@ -1,9 +1,21 @@
-using CodeWalker.GameFiles; using System; using System.IO; using System.Linq;
+using CodeWalker.GameFiles; using SharpDX; using System; using System.IO; using System.Linq;
 foreach (var f in args) {
   var b = File.ReadAllBytes(f);
   Console.WriteLine("== " + Path.GetFileName(f));
   foreach (var n in "test_types test_int test_place shell_office1 shell_ranch shell_office1_txd".Split()) JenkIndex.Ensure(n);
-  if (f.EndsWith(".ytyp")) {
+  if (f.EndsWith(".ybn")) {
+    var e = RpfFile.CreateResourceFileEntry(ref b, 43); b = ResourceBuilder.Decompress(b);
+    var y = new YbnFile(); y.Load(b, e);
+    var all = (y.Bounds as BoundComposite)?.Children?.data_items ?? new[] { y.Bounds };
+    foreach (var c in all.Cast<BoundBVH>()) Console.WriteLine($" {c.Type} {c.PolygonsCount} polygons {c.MaterialsCount} materials, trees {c.BVH.Trees.data_items.Length}");
+    // Drop a line on the floor and on each shape. CodeWalker walks the tree we built to find them.
+    foreach (var (n, px, py) in new[] { ("floor", 0.03f, 0.05f), ("corner", 4.93f, -4.97f), ("box", 2.1f, 2.1f), ("sphere", -2f, 2f), ("capsule", -2f, -2f), ("cylinder", 2f, -2f), ("beside", 5.5f, 0f) }) {
+      var ray = new Ray(new Vector3(px, py, 5), new Vector3(0, 0, -1));
+      var r = y.Bounds.RayIntersect(ref ray);
+      Console.WriteLine(r.Hit ? $" {n}: {r.HitPolygon.Type} at {5 - r.HitDist:F1}, {r.Material.Type}, room {r.Material.RoomId}" : $" {n}: nothing");
+    }
+    Console.WriteLine($"codewalker re-saved it: {(y.Save().Length > 100000 ? "yes" : "no")}");
+  } else if (f.EndsWith(".ytyp")) {
     var e = RpfFile.CreateResourceFileEntry(ref b, 2); b = ResourceBuilder.Decompress(b);
     var y = new YtypFile(); y.Load(b, e);
     Console.WriteLine($"name {y.NameHash} archetypes {y.AllArchetypes?.Length}");

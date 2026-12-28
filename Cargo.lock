@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "mapsmith"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mapsmith-core",
  "serde_json",
@@ -1909,7 +1909,7 @@ dependencies = [
 
 [[package]]
 name = "mapsmith-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytemuck",
  "jpeg-encoder",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "mapsmith-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aes",
  "bcdec_rs",
@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "mapsmith-web"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "mapsmith-core",
  "serde_json",

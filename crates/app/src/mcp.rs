@@ -13,6 +13,7 @@ use crate::render::Camera;
 use crate::stream::Library;
 use crate::studio::Studio;
 use crate::watch::{self, Seen};
+use mapsmith_core::bounds::{self, Material, Poly, Shape};
 use mapsmith_core::gamedir::{Asset, Kind};
 use mapsmith_core::hash::name_hash;
 use mapsmith_core::map::{read_ymap, read_ytyp, Entity, Ymap};
@@ -42,8 +43,8 @@ Find real models with search_models before placing anything, and use model_info 
 Call look after editing to see the result, and use its probe points to read the height of floors and walls. \
 To see into a building, give 'camera' a point inside it, or look down (pitch -89) with 'cut' set to slice off the roof. \
 An interior has rooms, portals (openings between rooms) and objects. Room 0 is always 'limbo', the outside. Objects seen from outside, such as the outer walls, go in limbo, which holds at most about 12. Everything else goes in the room it stands in. Every doorway or window between rooms, or to limbo, needs a portal, or whatever is behind it won't be drawn. \
-People fall through a floor whose model has no collision, so check 'collision' in model_info. \
-Mapsmith can't yet make new geometry or collision: use export_model to take models to Blender, and register_models to use what comes back.";
+People fall through a floor whose model has no collision. After building an interior call make_collision, which makes whatever isn't solid already solid. \
+Mapsmith can't make new models: use export_model to take models to Blender, and register_models to use what comes back.";
 
 type Res<T> = Result<T, String>;
 
@@ -236,6 +237,7 @@ impl Work {
             "read_mlo" => self.read_mlo(a).map(text),
             "make_mlo" => self.make_mlo(a).map(text),
             "edit_mlo" => self.edit_mlo(a).map(text),
+            "make_collision" => self.make_collision(a).map(text),
             "export_model" => self.export_model(a).map(text),
             "register_models" => self.register_models(a).map(text),
             "undo" => self.undo().map(text),
@@ -1121,6 +1123,49 @@ impl Work {
         Ok(json!({ "name": name, "file": path, "rooms": m.rooms.iter().map(|r| json!({ "name": r.name, "objects": r.objects.len() })).collect::<Vec<_>>(), "portals": m.portals.len(), "objects": m.entities.len(), "added_indexes": added, "check": notes }))
     }
 
+    fn make_collision(&mut self, a: &Value) -> Res<Value> {
+        let name = str_of(a, "interior")?.to_ascii_lowercase();
+        let (_, _, m) = self.mlo(&name)?;
+        let trace = a["trace"].as_bool().unwrap_or(true);
+        let mut polys = if a["keep"].as_bool() == Some(true) { self.lib.solid(m.name)? } else { vec![] };
+        let mut told = None;
+        if trace {
+            let made = interior::make_solid(&self.lib, &m.entities, &m.rooms, a["all"].as_bool() == Some(true))?;
+            told = Some(made.tell());
+            polys.extend(made.polys);
+        }
+        for (i, b) in list(a, "boxes")?.iter().enumerate() {
+            let at = |e: String| format!("Box {i}: {e}");
+            let (Some(lo), Some(hi)) = (point(b, "min").map_err(at)?, point(b, "max").map_err(at)?) else { return Err(at("needs 'min' and 'max'".into())) };
+            let half: [f32; 3] = std::array::from_fn(|i| (hi[i] - lo[i]) / 2.0);
+            if half.iter().any(|h| *h < 0.005) {
+                return Err(at("'max' has to be at least a centimetre more than 'min' every way".into()));
+            }
+            let turn = from_degrees(point(b, "rotation").map_err(at)?.unwrap_or_default());
+            let kind = match b["material"].as_str() {
+                None => bounds::material("concrete").unwrap_or(1),
+                Some(n) => bounds::material(n).ok_or_else(|| at(format!("There's no material called {n}. They are: {}", bounds::materials().join(", "))))?,
+            };
+            let center = middle(&[lo, hi]);
+            let room = if b["room"].is_null() { interior::guess(&m.rooms, [center[0], center[1], hi[2] + 0.3]) } else { Self::room(&m.rooms, &b["room"]).map_err(at)? };
+            let edges = std::array::from_fn(|i| { let mut v = [0.0; 3]; v[i] = half[i]; rotate(turn, v) });
+            polys.push(Poly { shape: Shape::Box(center, edges), material: Material { kind, room: room.min(bounds::MOST_ROOMS - 1) as u8, ..Default::default() } });
+        }
+        if polys.is_empty() {
+            return Err(told.map_or("Give 'boxes', or leave 'trace' on".into(), |t| format!("Nothing to make: {t}. Set 'all' to trace those that are solid already too.")));
+        }
+        let b = bounds::write(&polys).and_then(|r| r.to_bytes()).map_err(|e| e.to_string())?;
+        let back = Resource::parse(&b).and_then(|r| bounds::read_ybn(&r)).map_err(|e| e.to_string())?;
+        if back.len() != polys.len() {
+            return Err("The collision didn't read back the same, so it wasn't kept".into());
+        }
+        let path = self.place(Kind::Ybn, &name, "ybn")?;
+        let mut files = vec![(path.clone(), b)];
+        files.extend(self.manifest(false)?);
+        self.save(format!("Make collision for {name}"), files)?;
+        Ok(json!({ "file": path, "pieces": polys.len(), "traced": told, "next": "Call look with collision: true to see what's solid" }))
+    }
+
     fn mlo_bytes(&self, source: &Resource, m: &Mlo) -> Res<Vec<u8>> {
         let b = mlo::write(source, m).and_then(|r| r.to_bytes()).map_err(|e| e.to_string())?;
         mlo::verify(&b, m).map_err(|e| e.to_string())?;
@@ -1137,7 +1182,7 @@ impl Work {
         }
         let own = self.resource.as_ref().is_some_and(|r| r.join("stream").join(format!("{name}.ybn")).exists());
         if !own && m.entities.len() < 400 && !models.iter().any(|h| self.solid(*h) == Some(true)) {
-            out.push(format!("Nothing in it has collision, so people will fall through. Use models with collision, or add {name}.ybn to the stream folder."));
+            out.push(format!("Nothing in it has collision, so people will fall through. Call make_collision."));
         }
         out
     }
@@ -1197,6 +1242,7 @@ impl Work {
         }
         let s = self.studio.as_mut().unwrap();
         s.editor.cam = Camera { eye, yaw, pitch, near: cut.max(Camera::NEAR) };
+        s.editor.scene.solid_view = a["collision"].as_bool() == Some(true);
         let (_, all) = s.settle(40);
         let cam = &s.editor.cam;
         let aspect = s.aspect();
@@ -1313,8 +1359,13 @@ fn tools() -> Vec<Value> {
             "name": s("Interior name"), "add": l(o(inside.clone(), &["model", "position"]), "New objects"), "change": l(o(with(&inside, index), &["index"]), "Only what you give is changed"), "remove": l(json!({ "type": "integer", "minimum": 0 }), "Indexes to remove"),
             "rooms": l(room, "Every room it should have"), "portals": l(portal, "Every portal it should have"), "draw_distance": n("Metres"),
         }), &["name"]), false),
+        tool("make_collision", "Make collision", "Make an interior solid, by writing its collision file (.ybn). Follows the shape of every object in it whose model has no collision of its own, picking materials from their textures. Can also add simple boxes, for ramps, invisible walls or a plain floor. Replaces the interior's collision file unless 'keep' is set. Run it again after moving things.", o(json!({
+            "interior": s("Interior name"), "trace": b("Follow the objects' shapes. On unless you turn it off"), "all": b("Trace objects that are solid already too"), "keep": b("Add to the file that's there"),
+            "boxes": l(o(json!({ "min": v("Lowest corner"), "max": v("Highest corner"), "rotation": v("Degrees about its middle"), "material": s("Such as concrete, wood_solid_small, carpet_solid, tarmac. Usually concrete"), "room": { "description": "Room name or number. Left out, it's the room above it" } }), &["min", "max"]), "Extra solid boxes, relative to the interior's origin"),
+        }), &["interior"]), false),
         tool("look", "Look", "Take a picture of the map with your edits in it. Give 'target' and optionally distance, heading and pitch, or a 'camera' position. With 'interior', positions and headings are relative to that interior. 'probe' tells you what's at points in the picture and exactly where, which is the way to measure floors and walls.", o(json!({
             "target": v("Point to look at"), "camera": v("Where to stand"), "distance": n("Metres from the target"), "heading": n("Which way to face, 0 is north and 90 west"), "pitch": n("Degrees up, negative for down. Usually -25"), "interior": s("Interior to look at"),
+            "collision": b("Show what's solid in place of what's seen, coloured by material"),
             "cut": n("Leave out everything closer to the camera than this many metres. Looking down with a cut shows rooms without their roof"),
             "probe": l(json!({ "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }), "Points from 0 to 1, across then down"),
         }), &[]), true),

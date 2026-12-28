@@ -34,7 +34,7 @@ r = send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "cl
 assert r["protocolVersion"] == "2025-06-18" and r["serverInfo"]["name"] == "mapsmith"
 p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
 names = [t["name"] for t in send("tools/list")["result"]["tools"]]
-assert len(names) == len(set(names)) == 15, names
+assert len(names) == len(set(names)) == 16, names
 assert send("tools/call", {"name": "nope"})["error"]["code"] == -32602
 assert send("nope")["error"]["code"] == -32601
 
@@ -92,6 +92,20 @@ r = use("read_mlo", name="ty_place")
 assert (r["portals"][0]["from"], r["portals"][0]["to"]) == (1, 0)
 use("make_mlo", name="ty_copy", copy_of="ty_place", position=[5100, 900, 30])
 assert use("search_models", interiors=True, text="ty_")["found"] == 2
+
+# Making it solid: the whole thing, then with a floor of our own.
+use("make_mlo", name="ty_solid", position=[5200, 900, 30], rooms=[room], objects=[{"model": "shell_office1", "position": [0, 0, 0]}])
+g = use("make_collision", interior="ty_solid", all=True)
+assert g["pieces"] > 100 and (res / "stream/ty_solid.ybn").read_bytes()[:5] == b"RSC7\x2b"
+box = {"min": [-6, -6, -1], "max": [6, 6, 0], "material": "wood_solid_small", "rotation": [0, 0, 45]}
+assert use("make_collision", interior="ty_solid", trace=False, keep=True, boxes=[box])["pieces"] == g["pieces"] + 1
+assert "no material" in use("make_collision", bad=True, interior="ty_solid", boxes=[dict(box, material="cheese")])
+use("make_collision", bad=True, interior="ty_solid", trace=False)
+use("make_collision", bad=True, interior="shell_ranch")
+use("look", interior="ty_solid", distance=25, pitch=-50, collision=True)
+assert use("make_collision", interior="ty_solid", trace=False, boxes=[box])["pieces"] == 1
+use("look", interior="ty_solid", distance=25, pitch=-50, collision=True)
+use("look", interior="ty_solid", distance=25, pitch=-50)
 
 # Taking a model out, and bringing one in.
 x = use("export_model", name="shell_ranch")

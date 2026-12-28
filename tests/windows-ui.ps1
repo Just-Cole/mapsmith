@@ -29,6 +29,10 @@ function Drag($x, $y, $a, $b, $down = 2, $up = 4) {
   1..8 | ForEach-Object { At ([int]($x + ($a - $x) * $_ / 8)) ([int]($y + ($b - $y) * $_ / 8)) }
   [U]::mouse_event($up, 0, 0, 0, 0); Start-Sleep -Milliseconds 900
 }
+# Say where saves go beforehand, because the folder window can't be driven from here.
+$made = (New-Item -ItemType Directory -Force 'saved').FullName
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA/Mapsmith" | Out-Null
+@{ save_to = $made } | ConvertTo-Json | Set-Content "$env:LOCALAPPDATA/Mapsmith/settings.json" -Encoding ascii
 $p = Start-Process $Exe -ArgumentList $City, '--at', '-45,-78,22', '--look', '0,-32', '--on-top', 'mine', '--no-update' -PassThru -RedirectStandardError "$Out/stderr.txt"
 Start-Sleep 6; Shot 'opening'
 $p.Refresh(); "main window: $($p.MainWindowHandle) '$($p.MainWindowTitle)'"
@@ -45,7 +49,15 @@ Click 855 147; [Windows.Forms.SendKeys]::SendWait('^a-20{ENTER}'); Start-Sleep 2
 Click 175 54; Shot 'report'
 Click 123 54; Shot 'on-top'
 Click 34 273; Start-Sleep 3; Shot 'went-to-it'
-Click 102 273; Start-Sleep 1; Shot 'took-it-off'
+# Build a small interior: name it, put a model in, make it solid, save.
+Click 73 54; Click 100 94; [Windows.Forms.SendKeys]::SendWait('ty_garage'); Click 146 126; Start-Sleep 2; Shot 'new-mlo'
+Click 72 54; Click 100 94; [Windows.Forms.SendKeys]::SendWait('office1'); Start-Sleep 1; Click 60 165; Shot 'model-picked'
+Click 510 420; Start-Sleep 3; Shot 'placed-inside'
+Click 24 54; Click 136 309; Start-Sleep 4; Shot 'made-solid'
+[Windows.Forms.SendKeys]::SendWait('^s'); Start-Sleep 2; Shot 'saved'
+[Windows.Forms.SendKeys]::SendWait('c'); Start-Sleep 1
+Click 122 54; Click 122 54; Shot 'last'
+Get-ChildItem -Recurse -File $made | ForEach-Object { "$($_.Name) $($_.Length)" }
 Click 1000 18; Start-Sleep 1; Shot 'close-asks'
-Stop-Process $p
+Stop-Process $p -ErrorAction SilentlyContinue
 Get-Content "$Out/stderr.txt"

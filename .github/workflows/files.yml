@@ -16,5 +16,5 @@ jobs:
       - run: |
           git clone -q --filter=blob:none https://github.com/dexyfex/CodeWalker tests/codewalker/CodeWalker
           git -C tests/codewalker/CodeWalker checkout -q 485d56bec00262ed7fa472261cce7bbc6202b96e
-          dotnet run -c Release --project tests/codewalker/check.csproj -- out/test_types.ytyp out/test_place.ymap | tee read.txt
+          dotnet run -c Release --project tests/codewalker/check.csproj -- out/test_types.ytyp out/test_place.ymap out/test_int.ybn | tee read.txt
           diff tests/codewalker/expected.txt read.txt
