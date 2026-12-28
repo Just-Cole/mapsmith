@@ -138,7 +138,7 @@ function drawMap(m) {
 
   const f = m.found;
   if (f && f.in === 'models') {
-    $('models-hint').textContent = f.total ? `${f.total.toLocaleString()} models${f.total > f.list.length ? `, showing ${f.list.length}` : ''}. Click one, then click the map.` : 'No models match.';
+    $('models-hint').textContent = f.total ? `${f.total.toLocaleString()} model${f.total === 1 ? "" : "s"}${f.total > f.list.length ? `, showing ${f.list.length}` : ''}. Click one, then click the map.` : 'No models match.';
     put($('models'), f.list.map(x => `<button class="row" data-model="${x.model}"><span>${esc(x.name)}</span><small>${x.note}</small></button>`).join(''));
   }
   if (openMap !== null && !m.maps.some(x => x.map === openMap)) openMap = null;

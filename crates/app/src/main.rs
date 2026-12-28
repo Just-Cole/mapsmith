@@ -187,6 +187,12 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
                     ed.moved(at("to")[0], at("to")[1], aspect);
                     ed.framed(aspect);
                 }
+                // What happens when files in a folder on top change.
+                "reload" => {
+                    let lib = (*ed.scene.lib).clone();
+                    ed.scene.replace(lib, None);
+                    ed.reapply();
+                }
                 "save_to" => ed.save_to = m["path"].as_str().map(PathBuf::from),
                 "click" => ed.click(at("at")[0], at("at")[1], aspect, m["add"] == true),
                 // Pull a handle from one point to another, given as offsets from the object.
