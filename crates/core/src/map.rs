@@ -15,7 +15,11 @@ pub struct Entity {
     pub scale_xy: f32,
     pub scale_z: f32,
     pub lod_dist: f32,
+    pub child_lod_dist: f32,
     pub parent_index: i32,
+    /// 0 is full detail, 1 to 4 ever coarser stand-ins, 5 full detail with no stand-in, 6 coarsest.
+    pub lod_level: i32,
+    pub num_children: u32,
     pub is_mlo: bool,
 }
 
@@ -31,6 +35,9 @@ impl Entity {
             scale_xy: s.get("scaleXY").f32(),
             scale_z: s.get("scaleZ").f32(),
             lod_dist: s.get("lodDist").f32(),
+            child_lod_dist: s.get("childLodDist").f32(),
+            lod_level: s.get("lodLevel").int() as i32,
+            num_children: s.get("numChildren").int() as u32,
             parent_index: s.get("parentIndex").int() as i32,
             is_mlo,
         }
@@ -45,6 +52,7 @@ fn flip(q: [f32; 4], is_mlo: bool) -> [f32; 4] {
 pub struct Ymap {
     pub name: u32,
     pub parent: u32,
+    pub flags: u32,
     pub streaming_extents: [[f32; 3]; 2],
     pub entities_extents: [[f32; 3]; 2],
     pub entities: Vec<Entity>,
@@ -60,6 +68,7 @@ pub fn read_ymap(res: &Resource) -> Result<Ymap> {
     Ok(Ymap {
         name: r.get("name").hash(),
         parent: r.get("parent").hash(),
+        flags: r.get("flags").int() as u32,
         streaming_extents: [r.get("streamingExtentsMin").vec3(), r.get("streamingExtentsMax").vec3()],
         entities_extents: [r.get("entitiesExtentsMin").vec3(), r.get("entitiesExtentsMax").vec3()],
         entities: r.get("entities").structs().map(Entity::read).collect(),
@@ -117,6 +126,9 @@ pub fn set_entity_transform(res: &mut Resource, index: usize, t: Transform, radi
 pub struct Archetype {
     pub name: u32,
     pub texture_dictionary: u32,
+    /// Non-zero when the model lives inside a .ydd of this name.
+    pub drawable_dictionary: u32,
+    pub asset_name: u32,
     pub lod_dist: f32,
     pub bounds: [[f32; 3]; 2],
     pub radius: f32,
@@ -132,6 +144,8 @@ pub fn read_ytyp(res: &Resource) -> Result<Vec<Archetype>> {
         .map(|a| Archetype {
             name: a.get("name").hash(),
             texture_dictionary: a.get("textureDictionary").hash(),
+            drawable_dictionary: a.get("drawableDictionary").hash(),
+            asset_name: a.get("assetName").hash(),
             lod_dist: a.get("lodDist").f32(),
             bounds: [a.get("bbMin").vec3(), a.get("bbMax").vec3()],
             radius: a.get("bsRadius").f32(),

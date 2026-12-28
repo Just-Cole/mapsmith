@@ -2,12 +2,15 @@
 //! so the same code runs in the desktop app, the command line and the browser.
 
 pub mod drawable;
+pub mod gamedir;
 pub mod hash;
 pub mod map;
 pub mod meta;
+pub mod meta_write;
 pub mod resource;
 pub mod rpf;
 pub mod texture;
+pub mod world;
 
 use std::fmt;
 

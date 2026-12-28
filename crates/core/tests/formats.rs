@@ -1,52 +1,5 @@
-use mapsmith_core::{drawable, hash::*, map, resource::Resource, rpf, texture};
+use mapsmith_core::{drawable, hash::*, map, meta_write::build as meta_file, resource::Resource, rpf, texture};
 use std::io::Cursor;
-
-/// Build a small metadata file from scratch, so no game or third-party files are needed.
-/// `structs`: name, size, fields (name, offset, type, ref index, ref key).
-/// `blocks`: struct name, contents.
-type Fields<'a> = &'a [(&'a str, u32, u8, u16, u32)];
-fn meta_file(structs: &[(&str, u32, Fields)], blocks: &[(&str, Vec<u8>)]) -> Vec<u8> {
-    let mut sys = vec![0u8; 0x2000];
-    let mut end = 0x70usize;
-    let mut place = |sys: &mut Vec<u8>, b: &[u8]| {
-        let at = end;
-        sys[at..at + b.len()].copy_from_slice(b);
-        end = (at + b.len()).next_multiple_of(16);
-        0x5000_0000u64 + at as u64
-    };
-    let hash = |n: &str| if n.is_empty() { 0x100 } else { joaat(n) };
-    let (mut infos, mut table) = (vec![], vec![]);
-    for (name, size, fields) in structs {
-        let mut e = vec![];
-        for (n, off, ty, ri, rk) in *fields {
-            e.extend(hash(n).to_le_bytes());
-            e.extend(off.to_le_bytes());
-            e.extend([*ty, 0]);
-            e.extend(ri.to_le_bytes());
-            e.extend(rk.to_le_bytes());
-        }
-        let p = place(&mut sys, &e);
-        infos.extend(joaat(name).to_le_bytes());
-        infos.extend([0; 12]);
-        infos.extend(p.to_le_bytes());
-        infos.extend(size.to_le_bytes());
-        infos.extend([0; 2]);
-        infos.extend((fields.len() as u16).to_le_bytes());
-    }
-    for (name, data) in blocks {
-        let p = place(&mut sys, data);
-        table.extend(joaat(name).to_le_bytes());
-        table.extend((data.len() as u32).to_le_bytes());
-        table.extend(p.to_le_bytes());
-    }
-    let (i, t) = (place(&mut sys, &infos), place(&mut sys, &table));
-    sys[0x1C] = 1;
-    sys[0x20..0x28].copy_from_slice(&i.to_le_bytes());
-    sys[0x30..0x38].copy_from_slice(&t.to_le_bytes());
-    sys[0x48] = structs.len() as u8;
-    sys[0x4C] = blocks.len() as u8;
-    Resource { version: 2, sys_flags: 1 << 17, gfx_flags: 2 << 28, sys, gfx: vec![] }.to_bytes().unwrap()
-}
 
 fn put(b: &mut [u8], at: usize, v: &[f32]) {
     v.iter().enumerate().for_each(|(i, f)| b[at + i * 4..at + i * 4 + 4].copy_from_slice(&f.to_le_bytes()));
@@ -92,6 +45,7 @@ fn ymap() -> Vec<u8> {
         ],
         &[("CMapData", map), ("", list), ("CEntityDef", ent)],
     )
+    .unwrap()
 }
 
 fn ytyp() -> Vec<u8> {
@@ -111,6 +65,7 @@ fn ytyp() -> Vec<u8> {
         ],
         &[("CMapTypes", types), ("", list), ("CBaseArchetypeDef", a)],
     )
+    .unwrap()
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "crates/web"]
+members = ["crates/core", "crates/cli", "crates/web", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,4 +9,4 @@ edition = "2021"
 [profile.release]
 opt-level = 3
 lto = true
-panic = "abort"
+

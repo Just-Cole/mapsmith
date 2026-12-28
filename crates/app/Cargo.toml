@@ -1,0 +1,15 @@
+[package]
+name = "mapsmith-app"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mapsmith-core = { path = "../core" }
+bytemuck = { version = "1", features = ["derive"] }
+pollster = "0.4"
+png = "0.17"
+wgpu = "24"
+winit = "0.30"
+
+[target.'cfg(windows)'.dependencies]
+rfd = "0.15"

@@ -50,7 +50,7 @@ impl Format {
             _ => (4, false),
         }
     }
-    fn row(self, w: usize) -> usize {
+    pub fn row(self, w: usize) -> usize {
         let (n, block) = self.unit();
         if block { w.div_ceil(4) * n } else { w * n }
     }
@@ -129,13 +129,29 @@ impl Texture {
         Ok((w, h, decode(self.format, src, w, h)))
     }
 
+    /// Mips whose stored size is what graphics APIs expect. The smallest ones often aren't.
+    fn stored_levels(&self) -> u8 {
+        let top = self.format.mip_size(self.width as usize, self.height as usize);
+        let mut l = 1;
+        while l < self.levels.min(16) && self.mip(l).0.min(self.mip(l).1) >= 4 && self.format.mip_size(self.mip(l).0, self.mip(l).1) == top >> (2 * l as usize) {
+            l += 1;
+        }
+        l
+    }
+
+    /// Every usable mip: width, height, and the data as stored.
+    pub fn mips<'a>(&self, res: &'a Resource) -> Result<Vec<(usize, usize, &'a [u8])>> {
+        (0..self.stored_levels())
+            .map(|l| {
+                let (w, h) = self.mip(l);
+                Ok((w, h, res.bytes(self.data + self.mip_offset(l) as u64, self.format.mip_size(w, h))?))
+            })
+            .collect()
+    }
+
     /// The whole texture as a .dds file.
     pub fn to_dds(&self, res: &Resource) -> Result<Vec<u8>> {
-        // Mips under 4 pixels don't follow the quarter rule, so stop there.
-        let mut levels = 1;
-        while levels < self.levels.min(16) && self.mip(levels).0.min(self.mip(levels).1) >= 4 {
-            levels += 1;
-        }
+        let levels = self.stored_levels();
         let (n, block) = self.format.unit();
         let top = self.format.mip_size(self.width as usize, self.height as usize);
         let mut d = vec![0u32; 32];
@@ -185,7 +201,7 @@ impl Texture {
     }
 }
 
-fn decode(f: Format, src: &[u8], w: usize, h: usize) -> Vec<u8> {
+pub fn decode(f: Format, src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = vec![255u8; w * h * 4];
     let (n, block) = f.unit();
     if !block {

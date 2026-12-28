@@ -44,6 +44,25 @@ pub fn read_ydr(res: &Resource) -> Result<Drawable> {
     }
 }
 
+/// A .ydd: several models in one file, keyed by name hash.
+pub fn read_ydd(r: &Resource) -> Result<Vec<(u32, Drawable)>> {
+    if r.version != 165 {
+        return Err(Error::Unsupported(format!("model dictionary version {}", r.version)));
+    }
+    let b = 0x5000_0000;
+    let (hashes, n) = (r.u64(b + 0x20)?, r.u16(b + 0x28)? as usize);
+    let list = r.pointers(r.u64(b + 0x30)?, r.u16(b + 0x38)? as usize)?;
+    list.into_iter().take(n).enumerate().map(|(i, p)| Ok((r.u32(hashes + i as u64 * 4)?, read_drawable(r, p)?))).collect()
+}
+
+/// The main model of a .yft (breakable props and vehicles).
+pub fn read_yft(r: &Resource) -> Result<Drawable> {
+    if r.version != 162 {
+        return Err(Error::Unsupported(format!("fragment version {}", r.version)));
+    }
+    read_drawable(r, r.u64(0x5000_0030)?)
+}
+
 fn read_drawable(r: &Resource, p: u64) -> Result<Drawable> {
     let (mut shaders, mut textures) = (vec![], vec![]);
     let group = r.u64(p + 0x10)?;
