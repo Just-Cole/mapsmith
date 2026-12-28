@@ -1,0 +1,20 @@
+name: file check
+on:
+  push:
+    branches: [ui-test, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  codewalker:
+    # Another program's reader is the best test there is of what we write, short of the game.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo run --release --locked -p mapsmith-core --example test_interior out
+      - run: |
+          git clone -q --filter=blob:none https://github.com/dexyfex/CodeWalker tests/codewalker/CodeWalker
+          git -C tests/codewalker/CodeWalker checkout -q 485d56bec00262ed7fa472261cce7bbc6202b96e
+          dotnet run -c Release --project tests/codewalker/check.csproj -- out/test_types.ytyp out/test_place.ymap | tee read.txt
+          diff tests/codewalker/expected.txt read.txt

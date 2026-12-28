@@ -1,0 +1,101 @@
+# Layout of the structs in a .ytyp, in the same form as ymap_schema.txt.
+struct CMapTypes 2608875220 768 80
+- 0 7 0 0 0
+extensions 8 82 0 0 0
+- 0 7 0 0 0
+archetypes 24 82 0 2 0
+name 40 74 0 0 0
+- 0 74 0 0 0
+dependencies 48 82 0 5 0
+- 0 5 0 0 CCompositeEntityType
+compositeEntityTypes 64 82 0 7 0
+struct CBaseArchetypeDef 2411387556 1024 144
+lodDist 8 33 0 0 0
+flags 12 21 0 0 0
+specialAttribute 16 21 0 0 0
+bbMin 32 51 0 0 0
+bbMax 48 51 0 0 0
+bsCentre 64 51 0 0 0
+bsRadius 80 33 0 0 0
+hdTextureDist 84 33 0 0 0
+name 88 74 0 0 0
+textureDictionary 92 74 0 0 0
+clipDictionary 96 74 0 0 0
+drawableDictionary 100 74 0 0 0
+physicsDictionary 104 74 0 0 0
+assetType 108 98 0 0 rage__fwArchetypeDef__eAssetType
+assetName 112 74 0 0 0
+- 0 7 0 0 0
+extensions 120 82 0 15 0
+struct CMloArchetypeDef 937664754 1024 240
+lodDist 8 33 0 0 0
+flags 12 21 0 0 0
+specialAttribute 16 21 0 0 0
+bbMin 32 51 0 0 0
+bbMax 48 51 0 0 0
+bsCentre 64 51 0 0 0
+bsRadius 80 33 0 0 0
+hdTextureDist 84 33 0 0 0
+name 88 74 0 0 0
+textureDictionary 92 74 0 0 0
+clipDictionary 96 74 0 0 0
+drawableDictionary 100 74 0 0 0
+physicsDictionary 104 74 0 0 0
+assetType 108 98 0 0 rage__fwArchetypeDef__eAssetType
+assetName 112 74 0 0 0
+- 0 7 0 0 0
+extensions 120 82 0 15 0
+mloFlags 144 21 0 0 0
+- 0 7 0 0 0
+entities 152 82 0 18 0
+- 0 5 0 0 CMloRoomDef
+rooms 168 82 0 20 0
+- 0 5 0 0 CMloPortalDef
+portals 184 82 0 22 0
+- 0 5 0 0 CMloEntitySet
+entitySets 200 82 0 24 0
+- 0 5 0 0 CMloTimeCycleModifier
+timeCycleModifiers 216 82 0 26 0
+struct CMloRoomDef 3885428245 1024 112
+name 8 68 0 0 0
+bbMin 32 51 0 0 0
+bbMax 48 51 0 0 0
+blend 64 33 0 0 0
+timecycleName 68 74 0 0 0
+secondaryTimecycleName 72 74 0 0 0
+flags 76 21 0 0 0
+portalCount 80 21 0 0 0
+floorId 84 20 0 0 0
+exteriorVisibiltyDepth 88 20 0 0 0
+- 0 21 0 0 0
+attachedObjects 96 82 0 10 0
+struct CMloPortalDef 1110221513 768 64
+roomFrom 8 21 0 0 0
+roomTo 12 21 0 0 0
+flags 16 21 0 0 0
+mirrorPriority 20 21 0 0 0
+opacity 24 21 0 0 0
+audioOcclusion 28 21 0 0 0
+- 0 51 0 0 0
+corners 32 82 0 6 0
+- 0 21 0 0 0
+attachedObjects 48 82 0 8 0
+struct CMloEntitySet 4180211587 768 48
+name 8 74 0 0 0
+- 0 21 0 0 0
+locations 16 82 0 1 0
+- 0 7 0 0 0
+entities 32 82 0 3 0
+struct CMloTimeCycleModifier 838874674 1024 48
+name 8 74 0 0 0
+sphere 16 52 0 0 0
+percentage 32 33 0 0 0
+range 36 33 0 0 0
+startHour 40 21 0 0 0
+endHour 44 21 0 0 0
+enum rage__fwArchetypeDef__eAssetType 1866031916
+ASSET_TYPE_UNINITIALIZED 0
+ASSET_TYPE_FRAGMENT 1
+ASSET_TYPE_DRAWABLE 2
+ASSET_TYPE_DRAWABLEDICTIONARY 3
+ASSET_TYPE_ASSETLESS 4

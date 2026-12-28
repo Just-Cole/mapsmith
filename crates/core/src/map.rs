@@ -26,7 +26,7 @@ pub struct Entity {
 }
 
 impl Entity {
-    fn read(s: &Struct) -> Self {
+    pub(crate) fn read(s: &Struct) -> Self {
         let is_mlo = s.is("CMloInstanceDef");
         Entity {
             addr: s.addr,

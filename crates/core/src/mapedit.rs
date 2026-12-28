@@ -27,13 +27,13 @@ struct Def {
     entries: Vec<u8>,
 }
 
-/// Struct and enum tables from ymap_schema.txt.
+/// Struct and enum tables from ymap_schema.txt, then ytyp_schema.txt.
 fn schema() -> &'static (Vec<Def>, Vec<Def>) {
     static S: OnceLock<(Vec<Def>, Vec<Def>)> = OnceLock::new();
     S.get_or_init(|| {
         let (mut structs, mut enums): (Vec<Def>, Vec<Def>) = (vec![], vec![]);
         let mut in_enum = false;
-        for l in include_str!("ymap_schema.txt").lines().filter(|l| !l.starts_with('#')) {
+        for l in include_str!("ymap_schema.txt").lines().chain(include_str!("ytyp_schema.txt").lines()).filter(|l| !l.starts_with('#')) {
             let w: Vec<&str> = l.split(' ').collect();
             let n = |i: usize| w[i].parse::<u32>().unwrap_or_else(|_| joaat(w[i]));
             match w[0] {
@@ -107,111 +107,152 @@ impl Tail {
     }
 }
 
-/// A new, empty map.
-pub fn blank(name: &str) -> Result<Resource> {
-    let (structs, enums) = schema();
+/// A new file: the structs it describes, then blocks of data, the first being the root.
+/// Pointers inside blocks are block number (from 1) plus offset << 12.
+pub(crate) fn new_file(label: &str, structs: &[&str], enums: &[&str], blocks: &[(u32, Vec<u8>)]) -> Result<Resource> {
+    let (all_structs, all_enums) = schema();
     let mut t = Tail(vec![0; 0x70]);
     t.set(BASE, &0x405B_C808u32.to_le_bytes());
     t.set(BASE + 4, &1u32.to_le_bytes());
     t.set(BASE + 0x10, &0x5052_4430u32.to_le_bytes());
     t.set(BASE + 0x14, &[0x79]);
     t.set(BASE + 0x1C, &1u32.to_le_bytes());
-    let mut map = vec![0; 512];
-    map[8..12].copy_from_slice(&joaat(&name.to_ascii_lowercase()).to_le_bytes());
-    let at = t.put(&map);
-    let mut blocks = joaat("CMapData").to_le_bytes().to_vec();
-    blocks.extend(512u32.to_le_bytes());
-    blocks.extend(at.to_le_bytes());
-    let rows: Vec<u8> = structs.iter().filter(|d| d.name != joaat("CMloInstanceDef")).flat_map(|d| t.put_def(d, 16, 30)).collect();
-    let n = rows.len() / 32;
+    let mut table = vec![];
+    for (name, data) in blocks {
+        let at = t.put(data);
+        table.extend(name.to_le_bytes());
+        table.extend((data.len() as u32).to_le_bytes());
+        table.extend(at.to_le_bytes());
+    }
+    let named = |all: &'static [Def], names: &[&str]| -> Vec<&'static Def> { names.iter().map(|n| all.iter().find(|d| d.name == joaat(n)).expect("a struct in the schema")).collect() };
+    let rows: Vec<u8> = named(all_structs, structs).into_iter().flat_map(|d| t.put_def(d, 16, 30)).collect();
     let rows = t.put(&rows);
     t.set(BASE + 0x20, &rows.to_le_bytes());
-    t.set(BASE + 0x48, &(n as u16).to_le_bytes());
-    let rows: Vec<u8> = enums.iter().flat_map(|d| t.put_def(d, 8, 16)).collect();
+    t.set(BASE + 0x48, &(structs.len() as u16).to_le_bytes());
+    let rows: Vec<u8> = named(all_enums, enums).into_iter().flat_map(|d| t.put_def(d, 8, 16)).collect();
     let rows = t.put(&rows);
     t.set(BASE + 0x28, &rows.to_le_bytes());
     t.set(BASE + 0x4A, &(enums.len() as u16).to_le_bytes());
-    let blocks = t.put(&blocks);
-    t.set(BASE + 0x30, &blocks.to_le_bytes());
-    t.set(BASE + 0x4C, &1u16.to_le_bytes());
-    let label = t.put(format!("{}\0", name.to_ascii_lowercase()).as_bytes());
+    let table = t.put(&table);
+    t.set(BASE + 0x30, &table.to_le_bytes());
+    t.set(BASE + 0x4C, &(blocks.len() as u16).to_le_bytes());
+    let label = t.put(format!("{}\0", label.to_ascii_lowercase()).as_bytes());
     t.set(BASE + 0x38, &label.to_le_bytes());
     let pages = t.put(&[0; 24]);
     t.set(BASE + 8, &pages.to_le_bytes());
     t.finish(vec![], 2 << 28)
 }
 
+/// A new, empty map.
+pub fn blank(name: &str) -> Result<Resource> {
+    let mut map = vec![0; 512];
+    map[8..12].copy_from_slice(&joaat(&name.to_ascii_lowercase()).to_le_bytes());
+    let structs = ["rage__fwInstancedMapData", "CLODLight", "CDistantLODLight", "CBlockDesc", "CMapData", "CEntityDef"];
+    new_file(name, &structs, &["rage__eLodType", "rage__ePriorityLevel"], &[(joaat("CMapData"), map)])
+}
+
+/// Adds to a metadata file while leaving everything already in it where it is.
+pub(crate) struct Edit<'a> {
+    res: &'a Resource,
+    t: Tail,
+    structs: Vec<u8>,
+    enums: Vec<u8>,
+    blocks: Vec<u8>,
+}
+
+impl<'a> Edit<'a> {
+    pub fn new(res: &'a Resource) -> Result<Self> {
+        let table = |p: u64, n: u64, size: usize| -> Result<Vec<u8>> {
+            let n = res.u16(BASE + n)? as usize;
+            if n == 0 { Ok(vec![]) } else { Ok(res.bytes(res.u64(BASE + p)?, n * size)?.to_vec()) }
+        };
+        Ok(Edit { res, t: Tail(res.sys.clone()), structs: table(0x20, 0x48, 32)?, enums: table(0x28, 0x4A, 24)?, blocks: table(0x30, 0x4C, 16)? })
+    }
+
+    /// Make sure the file describes a struct, and the enums it uses.
+    pub fn describe(&mut self, name: &str) {
+        let d = schema().0.iter().find(|d| d.name == joaat(name)).expect("a struct in the schema");
+        if self.structs.chunks_exact(32).any(|r| r[..4] == d.name.to_le_bytes()) {
+            return;
+        }
+        self.structs.extend(self.t.put_def(d, 16, 30));
+        for e in &schema().1 {
+            let used = d.entries.chunks_exact(16).any(|x| x[12..16] == e.name.to_le_bytes());
+            if used && !self.enums.chunks_exact(24).any(|r| r[..4] == e.name.to_le_bytes()) {
+                self.enums.extend(self.t.put_def(e, 8, 16));
+            }
+        }
+    }
+
+    /// Add data, and get the number to point at it with.
+    pub fn block(&mut self, name: u32, data: &[u8]) -> Result<u64> {
+        let p = self.t.put(data);
+        self.blocks.extend(name.to_le_bytes());
+        self.blocks.extend((data.len() as u32).to_le_bytes());
+        self.blocks.extend(p.to_le_bytes());
+        let id = self.blocks.len() / 16;
+        if id > 0xFFF { Err(Error::Unsupported("more blocks than one file can hold".into())) } else { Ok(id as u64) }
+    }
+
+    pub fn set(&mut self, addr: u64, b: &[u8]) {
+        self.t.set(addr, b);
+    }
+
+    /// Entities in blocks of one kind each, and the list of pointers to them in order.
+    pub fn entities(&mut self, list: &[Entity]) -> Result<[u8; 16]> {
+        if list.len() > u16::MAX as usize {
+            return Err(Error::Unsupported("more than 65,535 entities in one place".into()));
+        }
+        let mut pointers = vec![0u64; list.len()];
+        for (mlo, size, name) in [(false, ENTITY, "CEntityDef"), (true, MLO, "CMloInstanceDef")] {
+            let mine: Vec<usize> = (0..list.len()).filter(|i| list[*i].is_mlo == mlo).collect();
+            if !mine.is_empty() {
+                self.describe(name);
+            }
+            for chunk in mine.chunks(MAX_BLOCK / size) {
+                let mut data = Vec::with_capacity(chunk.len() * size);
+                for i in chunk {
+                    data.extend(entity_bytes(self.res, &list[*i], size)?);
+                }
+                let id = self.block(joaat(name), &data)?;
+                chunk.iter().enumerate().for_each(|(k, i)| pointers[*i] = id | ((k * size) as u64) << 12);
+            }
+        }
+        if list.is_empty() {
+            return Ok([0; 16]);
+        }
+        let id = self.block(POINTERS, &pointers.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<_>>())?;
+        Ok(array(id, list.len()))
+    }
+
+    pub fn finish(mut self) -> Result<Resource> {
+        for (rows, size, at, count) in [(&self.structs, 32, 0x20, 0x48), (&self.enums, 24, 0x28, 0x4A), (&self.blocks, 16, 0x30, 0x4C)] {
+            if !rows.is_empty() {
+                let p = self.t.put(rows);
+                self.t.set(BASE + at, &p.to_le_bytes());
+                self.t.set(BASE + count, &((rows.len() / size) as u16).to_le_bytes());
+            }
+        }
+        self.t.finish(self.res.gfx.clone(), self.res.gfx_flags)
+    }
+}
+
+/// How a struct refers to an array: a pointer, then its length twice.
+pub(crate) fn array(pointer: u64, n: usize) -> [u8; 16] {
+    let mut a = [0u8; 16];
+    a[..8].copy_from_slice(&pointer.to_le_bytes());
+    a[8..10].copy_from_slice(&(n as u16).to_le_bytes());
+    a[10..12].copy_from_slice(&(n as u16).to_le_bytes());
+    a
+}
+
 /// `res` with its entities replaced by `list`. Entities from this file keep whatever else
 /// their struct holds. `radius` gives a model's bounding radius.
 pub fn write(res: &Resource, list: &[Entity], radius: impl Fn(u32) -> f32) -> Result<Resource> {
-    if list.len() > u16::MAX as usize {
-        return Err(Error::Unsupported("more than 65,535 entities in one map".into()));
-    }
     let old = root(res, "CMapData")?;
-    let meta = Meta::parse(res)?;
-    let at = meta.root_addr()?;
-    let mut t = Tail(res.sys.clone());
-
-    // Make sure the file describes the structs we're about to add.
-    let count = |o: u64| res.u16(BASE + o).map(|n| n as usize);
-    let table = |p: u64, n: usize, size: usize| -> Result<Vec<u8>> { if n == 0 { Ok(vec![]) } else { Ok(res.bytes(res.u64(BASE + p)?, n * size)?.to_vec()) } };
-    let mut structs = table(0x20, count(0x48)?, 32)?;
-    let mut enums = table(0x28, count(0x4A)?, 24)?;
-    let (n_structs, n_enums) = (structs.len(), enums.len());
-    for (name, used) in [("CEntityDef", list.iter().any(|e| !e.is_mlo)), ("CMloInstanceDef", list.iter().any(|e| e.is_mlo))] {
-        if used && !meta.has_struct(joaat(name)) {
-            structs.extend(t.put_def(schema().0.iter().find(|d| d.name == joaat(name)).unwrap(), 16, 30));
-        }
-    }
-    if structs.len() > n_structs {
-        for d in &schema().1 {
-            if !enums.chunks_exact(24).any(|r| r[..4] == d.name.to_le_bytes()) {
-                enums.extend(t.put_def(d, 8, 16));
-            }
-        }
-        let p = t.put(&structs);
-        t.set(BASE + 0x20, &p.to_le_bytes());
-        t.set(BASE + 0x48, &((structs.len() / 32) as u16).to_le_bytes());
-    }
-    if enums.len() > n_enums {
-        let p = t.put(&enums);
-        t.set(BASE + 0x28, &p.to_le_bytes());
-        t.set(BASE + 0x4A, &((enums.len() / 24) as u16).to_le_bytes());
-    }
-
-    // Entities, in blocks of one kind each, and the list of pointers to them in order.
-    let mut blocks = table(0x30, count(0x4C)?, 16)?;
-    let mut add_block = |t: &mut Tail, name: u32, data: &[u8]| -> Result<u64> {
-        let p = t.put(data);
-        blocks.extend(name.to_le_bytes());
-        blocks.extend((data.len() as u32).to_le_bytes());
-        blocks.extend(p.to_le_bytes());
-        let id = blocks.len() / 16;
-        if id > 0xFFF { Err(Error::Unsupported("more blocks than one map can hold".into())) } else { Ok(id as u64) }
-    };
-    let mut pointers = vec![0u64; list.len()];
-    for (mlo, size, name) in [(false, ENTITY, "CEntityDef"), (true, MLO, "CMloInstanceDef")] {
-        let mine: Vec<usize> = (0..list.len()).filter(|i| list[*i].is_mlo == mlo).collect();
-        for chunk in mine.chunks(MAX_BLOCK / size) {
-            let mut data = Vec::with_capacity(chunk.len() * size);
-            for i in chunk {
-                data.extend(entity_bytes(res, &list[*i], size)?);
-            }
-            let id = add_block(&mut t, joaat(name), &data)?;
-            chunk.iter().enumerate().for_each(|(k, i)| pointers[*i] = id | ((k * size) as u64) << 12);
-        }
-    }
-    let mut array = [0u8; 16];
-    if !list.is_empty() {
-        let id = add_block(&mut t, POINTERS, &pointers.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<_>>())?;
-        array[..8].copy_from_slice(&id.to_le_bytes());
-        array[8..10].copy_from_slice(&(list.len() as u16).to_le_bytes());
-        array[10..12].copy_from_slice(&(list.len() as u16).to_le_bytes());
-    }
-    let n = blocks.len() / 16;
-    let p = t.put(&blocks);
-    t.set(BASE + 0x30, &p.to_le_bytes());
-    t.set(BASE + 0x4C, &(n as u16).to_le_bytes());
+    let at = Meta::parse(res)?.root_addr()?;
+    let mut t = Edit::new(res)?;
+    let array = t.entities(list)?;
 
     let field = |name: &str| old.field(name).map(|f| at + f.offset as u64).ok_or_else(|| Error::Format(format!("this map has no {name} field")));
     t.set(field("entities")?, &array);
@@ -249,10 +290,10 @@ pub fn write(res: &Resource, list: &[Entity], radius: impl Fn(u32) -> f32) -> Re
     if let Ok(p) = field("contentFlags") {
         t.set(p, &content.to_le_bytes());
     }
-    t.finish(res.gfx.clone(), res.gfx_flags)
+    t.finish()
 }
 
-fn floats(v: &[f32]) -> Vec<u8> {
+pub(crate) fn floats(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
@@ -282,6 +323,14 @@ fn entity_bytes(res: &Resource, e: &Entity, size: usize) -> Result<Vec<u8>> {
     set(84, &e.lod_level.to_le_bytes());
     set(88, &e.num_children.to_le_bytes());
     Ok(b)
+}
+
+/// Tell a map how many ways out an interior it places has.
+pub fn set_exits(res: &mut Resource, interior: u32, exits: u32) -> Result<()> {
+    for e in crate::map::read_ymap(res)?.entities.iter().filter(|e| e.is_mlo && e.archetype == interior) {
+        res.write(e.addr + 152, &exits.to_le_bytes())?;
+    }
+    Ok(())
 }
 
 /// Every struct in a saved file must lie inside the segment. A check worth making before

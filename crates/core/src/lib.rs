@@ -8,6 +8,7 @@ pub mod hash;
 pub mod map;
 pub mod mapedit;
 pub mod meta;
+pub mod mlo;
 pub mod meta_write;
 pub mod resource;
 pub mod rpf;
