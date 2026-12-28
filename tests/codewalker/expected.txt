@@ -1,1 +1,15 @@
-pending
+== test_types.ytyp
+name 4187527115 archetypes 3
+ Archetype shell_office1 lod 120 bb X:-1 Y:-2 Z:-3 X:1 Y:2 Z:3 r 4 asset ASSET_TYPE_DRAWABLE phys shell_office1
+ Archetype shell_ranch lod 120 bb X:-1 Y:-2 Z:-3 X:1 Y:2 Z:3 r 4 asset ASSET_TYPE_DRAWABLE phys 0
+ MloArchetype test_int lod 200 bb X:-5 Y:-5 Z:0 X:5 Y:5 Z:3 r 7.228416 asset ASSET_TYPE_ASSETLESS phys 0
+  room 0 'limbo' X:0 Y:0 Z:0..X:0 Y:0 Z:0 flags 96 portals 1 objects [0]
+  room 1 'main_room' X:-5 Y:-5 Z:0..X:5 Y:5 Z:3 flags 96 portals 1 objects [1,2]
+  portal 1->0 [0,5,0 0,5,2 1,5,2 1,5,0] objects [1]
+  entity shell_office1 X:1 Y:2 Z:3 rot X:-0 Y:-0 Z:-0 W:1 scale 1 lod 100 LODTYPES_DEPTH_ORPHANHD
+  entity shell_ranch X:4 Y:5 Z:6 rot X:-0 Y:-0 Z:-0.70710677 W:0.70710677 scale 1 lod 80 LODTYPES_DEPTH_ORPHANHD
+  entity shell_ranch X:9 Y:9 Z:9 rot X:-0 Y:-0 Z:-0 W:1 scale 1 lod 10 LODTYPES_DEPTH_ORPHANHD
+codewalker re-saved it: 1358 bytes
+== test_place.ymap
+name test_place flags 0 content 9 extents X:-210 Y:-110 Z:-280..X:410 Y:510 Z:340
+  MLO test_int X:100 Y:200 Z:30 exits 1

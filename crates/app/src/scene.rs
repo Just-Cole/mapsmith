@@ -3,7 +3,6 @@
 use crate::render::{dot, Camera, Dot, Group, Instance, Kit, Model, Renderer, Stats, Texture};
 use crate::stream::{Key, Library, Loaded, Streamer};
 use mapsmith_core::gamedir::Kind;
-use mapsmith_core::hash::joaat;
 use mapsmith_core::map::Ymap;
 use mapsmith_core::world::{rotate, Visible, World};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,9 +15,6 @@ const KEEP_FRAMES: u64 = 240;
 const TINY: f32 = 0.0032;
 /// Detail levels a model can have.
 const LEVELS: usize = 4;
-
-/// Dictionaries the game keeps loaded at all times.
-const SHARED: [u32; 2] = [joaat("mapdetail"), joaat("vehshare")];
 
 enum Slot<T> {
     Ready(T, u64),
@@ -248,7 +244,6 @@ impl Scene {
         });
         wants.extend(asked.into_iter().map(|k| (Key::Model(self.world.kinds[k as usize]), near[k as usize])));
 
-        let whole_game = self.lib.maps.len() > 1000;
         for (k, d) in near.iter().enumerate().filter(|n| *n.1 < f32::MAX) {
             let Some(Slot::Ready(m, _)) = &mut self.models[k] else { continue };
             if m.done {
@@ -256,15 +251,7 @@ impl Scene {
             }
             // Its own dictionary, that one's parents, then the ones everything shares.
             let name = self.world.kinds[k];
-            let mut chain = vec![];
-            let mut next = self.world.archetypes.get(&name).map(|t| t.texture_dictionary).filter(|t| *t != 0);
-            while let Some(t) = next.filter(|t| !chain.contains(t)) {
-                chain.push(t);
-                next = self.lib.parents.get(&t).copied();
-            }
-            if whole_game {
-                chain.extend(SHARED);
-            }
+            let mut chain = self.lib.texture_chain(name);
             let lost = |m: &Model| -> Vec<u32> { m.levels.iter().flat_map(|l| &l.parts).flat_map(|p| p.look.slots().into_iter().zip(&p.found).filter(|f| f.1.is_none()).filter_map(|f| f.0).collect::<Vec<_>>()).collect() };
             chain.extend(lost(m).iter().filter_map(|t| self.lib.loose_textures.get(t)));
             let mut settled = true;

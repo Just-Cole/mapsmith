@@ -18,7 +18,8 @@ fn program(folder: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// None when the folder isn't a game folder and so needs no keys.
-pub fn get(folder: &Path, codewalker: Option<&Path>, say: impl Fn(&str)) -> Result<Option<Arc<Keys>>, String> {
+/// With `quiet`, nobody is there to answer a question.
+pub fn get(folder: &Path, codewalker: Option<&Path>, quiet: bool, say: impl Fn(&str)) -> Result<Option<Arc<Keys>>, String> {
     let Some(exe) = program(folder, "GTA5.exe") else {
         if program(folder, "GTA5_Enhanced.exe").is_some() {
             return Err("This is GTA V Enhanced. Mapsmith only reads GTA V Legacy for now.".into());
@@ -35,7 +36,7 @@ pub fn get(folder: &Path, codewalker: Option<&Path>, say: impl Fn(&str)) -> Resu
     let dll = codewalker.map(Path::to_path_buf).or(beside.filter(|p| p.is_file()));
     let read = |p: PathBuf| fs::read(&p).map_err(|e| format!("{}: {e}", p.display()));
     let keys = match Keys::find(&exe, dll.map(read).transpose()?.as_deref()) {
-        Err(Error::Unsupported(_)) => match ask() {
+        Err(Error::Unsupported(_)) => match if quiet { None } else { ask() } {
             Some(p) => Keys::find(&exe, Some(&read(p)?)),
             None => return Err(format!("{NEED_CODEWALKER}\n\nOr start with: mapsmith-app FOLDER --codewalker PATH\\CodeWalker.Core.dll")),
         },

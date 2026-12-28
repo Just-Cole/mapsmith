@@ -3,13 +3,16 @@
 
 mod editor;
 mod gizmo;
+mod glb;
 mod keys;
+mod mcp;
 mod render;
 mod scene;
 mod settings;
 #[cfg(windows)]
 mod shell;
 mod stream;
+mod studio;
 mod update;
 mod watch;
 
@@ -17,6 +20,7 @@ use mapsmith_core::gamedir::GameDir;
 use editor::{Ask, Editor};
 use render::{Camera, Gpu, Renderer};
 use scene::Scene;
+use studio::Studio;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
@@ -36,6 +40,7 @@ FOLDER is a GTA V folder, or any folder of map files such as FiveM resources.
 --codewalker names CodeWalker.Core.dll, which newer versions of the game need for their keys.
 --on-top shows another folder over the first, such as an MLO you're building. It can be used more than once.
 --script runs a file of editor commands, one JSON object a line, before the picture is taken.
+--mcp serves AI programs over standard input and output. --resource names the folder it may change.
 --no-update skips the update check. --update installs any update and exits. --version says which this is.";
 
 struct Options {
@@ -47,6 +52,8 @@ struct Options {
     no_update: bool,
     script: Option<PathBuf>,
     on_top: Vec<PathBuf>,
+    mcp: bool,
+    resource: Option<PathBuf>,
 }
 
 fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
@@ -56,7 +63,7 @@ fn numbers<const N: usize>(s: Option<String>) -> Result<[f32; N], String> {
 }
 
 fn options() -> Result<Options, String> {
-    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None, no_update: false, script: None, on_top: vec![] };
+    let mut o = Options { folder: None, at: None, look: [0.0, -20.0], shot: None, codewalker: None, no_update: false, script: None, on_top: vec![], mcp: false, resource: None };
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() {
         match x.as_str() {
@@ -65,6 +72,8 @@ fn options() -> Result<Options, String> {
             "--shot" => o.shot = Some(a.next().ok_or("--shot needs a file name")?.into()),
             "--on-top" => o.on_top.push(a.next().ok_or("--on-top needs a folder")?.into()),
             "--script" => o.script = Some(a.next().ok_or("--script needs a file name")?.into()),
+            "--mcp" => o.mcp = true,
+            "--resource" => o.resource = Some(a.next().ok_or("--resource needs a folder")?.into()),
             "--no-update" => o.no_update = true,
             "--codewalker" => o.codewalker = Some(a.next().ok_or("--codewalker needs a file name")?.into()),
             _ if x.starts_with('-') => return Err(HELP.into()),
@@ -74,8 +83,8 @@ fn options() -> Result<Options, String> {
     Ok(o)
 }
 
-fn open(folder: &Path, codewalker: Option<&Path>, say: impl Fn(&str)) -> Result<stream::Library, String> {
-    let keys = keys::get(folder, codewalker, &say)?;
+fn open(folder: &Path, codewalker: Option<&Path>, quiet: bool, say: impl Fn(&str)) -> Result<stream::Library, String> {
+    let keys = keys::get(folder, codewalker, quiet, &say)?;
     let dir = GameDir::scan(folder, keys, |f| say(&format!("Reading {f}"))).map_err(|e| format!("{}: {e}", folder.display()))?;
     if dir.is_empty() {
         let why = dir.problems.first().map_or(String::new(), |p| format!(" ({} unreadable archives, such as {p})", dir.problems.len()));
@@ -110,13 +119,18 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("{e}");
         #[cfg(windows)]
-        rfd::MessageDialog::new().set_title("Mapsmith").set_description(&e).set_level(rfd::MessageLevel::Error).show();
+        if !std::env::args().any(|a| a == "--mcp" || a == "--shot") {
+            rfd::MessageDialog::new().set_title("Mapsmith").set_description(&e).set_level(rfd::MessageLevel::Error).show();
+        }
         std::process::exit(1);
     }
 }
 
 fn run() -> Result<(), String> {
     let o = options()?;
+    if o.mcp {
+        return mcp::serve(o.folder, o.codewalker, o.resource);
+    }
     if let Some(out) = o.shot.clone() {
         return shot(o.folder.as_deref().ok_or(HELP)?, &o, &out);
     }
@@ -132,64 +146,28 @@ fn run() -> Result<(), String> {
 }
 
 fn camera(o: &Options, s: &Scene) -> Camera {
-    Camera { eye: o.at.unwrap_or_else(|| s.start()), yaw: o.look[0].to_radians(), pitch: o.look[1].to_radians().clamp(-1.55, 1.55) }
+    Camera { eye: o.at.unwrap_or_else(|| s.start()), yaw: o.look[0].to_radians(), pitch: o.look[1].to_radians().clamp(-1.55, 1.55), near: Camera::NEAR }
 }
 
 /// Render until streaming settles, then save the picture.
 fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
-    let mut lib = open(folder, o.codewalker.as_deref(), |s| eprintln!("{s}"))?;
+    let mut lib = open(folder, o.codewalker.as_deref(), true, |s| eprintln!("{s}"))?;
     if !o.on_top.is_empty() {
         lib = lib.with_layers(&o.on_top);
         lib.layers.iter().for_each(|l| eprintln!("on top: {l:?}"));
     }
     lib.dir.problems.iter().chain(&lib.problems).take(20).for_each(|p| eprintln!("problem: {p}"));
     eprintln!("{} maps, {} types", lib.maps.len(), lib.archetypes.len());
-    let (gpu, _) = Gpu::new(&wgpu::Instance::default(), None)?;
-    eprintln!("graphics: {}", gpu.adapter_name);
-    let (w, h) = (1280u32, 720u32);
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut r = Renderer::new(gpu, format);
-    let scene = Scene::new(lib, r.kit.clone());
-    let cam = camera(o, &scene);
-    let mut ed = Editor::new(scene, cam, folder, None);
-    let extent = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
-    let target = r.kit.gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = target.create_view(&Default::default());
+    let mut st = Studio::new(lib, folder, (1280, 720))?;
+    eprintln!("graphics: {}", st.renderer.kit.gpu.adapter_name);
+    st.editor.cam = camera(o, &st.editor.scene);
     let start = Instant::now();
-    let mut settle = |ed: &mut Editor| -> Result<std::time::Duration, String> {
-        let (mut quiet, begun) = (0, Instant::now());
-        loop {
-            if begun.elapsed().as_secs() > 120 {
-                return Err(format!("still waiting for {} files after two minutes", ed.scene.waiting));
-            }
-            // Software drawing is slow enough to hold up loading, so load first.
-            ed.scene.pump(&ed.cam);
-            if ed.scene.waiting > 0 {
-                quiet = 0;
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                continue;
-            }
-            let t = Instant::now();
-            let overlay = ed.overlay();
-            ed.stats = ed.scene.draw(&mut r, &view, (w, h), &ed.cam, &overlay);
-            let cost = t.elapsed();
-            r.kit.gpu.device.poll(wgpu::Maintain::Wait);
-            quiet += 1;
-            if quiet > 12 {
-                return Ok(cost);
-            }
-        }
+    let settle = |st: &mut Studio| -> Result<std::time::Duration, String> {
+        let (cost, all) = st.settle(120);
+        if all { Ok(cost) } else { Err(format!("still waiting for {} files after two minutes", st.editor.scene.waiting)) }
     };
-    let cost = settle(&mut ed)?;
+    let cost = settle(&mut st)?;
+    let ed = &st.editor;
     eprintln!(
         "loaded in {:.2?}: {} objects, {} triangles, {} draws, {} MB, last frame's CPU work {:.2?}",
         start.elapsed(), ed.stats.objects, ed.stats.triangles, ed.stats.draws, ed.scene.memory >> 20, cost
@@ -197,9 +175,10 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
     let t = ed.scene.times;
     eprintln!("ms a frame: receive {:.2}, choose {:.2}, cull {:.2}, draw {:.2}", t.receive, t.choose, t.cull, t.draw);
     if let Some(f) = &o.script {
-        let aspect = w as f32 / h as f32;
+        let aspect = st.aspect();
         for line in std::fs::read_to_string(f).map_err(|e| e.to_string())?.lines().filter(|l| !l.trim().is_empty()) {
             let m: Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+            let ed = &mut st.editor;
             let at = |k: &str| -> [f32; 2] { std::array::from_fn(|i| m[k][i].as_f64().unwrap_or(0.5) as f32) };
             match m["do"].as_str().unwrap_or("") {
                 "save_to" => ed.save_to = m["path"].as_str().map(PathBuf::from),
@@ -220,33 +199,22 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
                     ed.run(&m);
                 }
             }
-            settle(&mut ed)?;
+            settle(&mut st)?;
+            let ed = &mut st.editor;
             let s = ed.state();
             let short: String = m.to_string().chars().take(90).collect();
             println!("{short}\n  selected {}  note {}", s["selected"].as_object().map_or("nothing".into(), |o| format!("{} {} {} in {}", o["name"], o["position"], o["rotation"], o["mapName"])), s["note"]["text"]);
         }
-        println!("{}", ed.state());
+        println!("{}", st.editor.state());
     }
-    drop(settle);
-    let scene = &ed.scene;
+    let scene = &st.editor.scene;
     scene.missing.iter().take(30).for_each(|(t, a)| eprintln!("missing texture {t}, wanted by {}", scene.lib.dir.label(*a)));
     scene.failures.iter().for_each(|(why, n)| eprintln!("{n} failed: {why}"));
-
-    let buf = r.kit.gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-    let mut enc = r.kit.gpu.device.create_command_encoder(&Default::default());
-    enc.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None } },
-        extent,
-    );
-    r.kit.gpu.queue.submit([enc.finish()]);
-    buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-    r.kit.gpu.device.poll(wgpu::Maintain::Wait);
     let f = std::fs::File::create(out).map_err(|e| e.to_string())?;
-    let mut png = png::Encoder::new(f, w, h);
+    let mut png = png::Encoder::new(f, st.size.0, st.size.1);
     png.set_color(png::ColorType::Rgba);
     png.set_depth(png::BitDepth::Eight);
-    png.write_header().and_then(|mut w| w.write_image_data(&buf.slice(..).get_mapped_range())).map_err(|e| e.to_string())
+    png.write_header().and_then(|mut w| w.write_image_data(&st.pixels())).map_err(|e| e.to_string())
 }
 
 struct View {
@@ -359,7 +327,7 @@ impl App {
         self.loading = Some("Looking through the folder".into());
         let (tx, codewalker) = (self.tx.clone(), self.options.codewalker.clone());
         std::thread::spawn(move || {
-            let r = std::panic::catch_unwind(|| open(&folder, codewalker.as_deref(), |s| drop(tx.send(Progress::Step(s.to_string()))))).unwrap_or_else(|_| Err("Something in that folder crashed the reader".into()));
+            let r = std::panic::catch_unwind(|| open(&folder, codewalker.as_deref(), false, |s| drop(tx.send(Progress::Step(s.to_string()))))).unwrap_or_else(|_| Err("Something in that folder crashed the reader".into()));
             let _ = tx.send(Progress::Done(folder, Box::new(r)));
         });
     }
@@ -587,7 +555,7 @@ impl App {
         let maximized = false;
         json!({
             "version": update::VERSION, "folder": self.folder, "loading": self.loading, "error": self.error, "recent": self.settings.recent,
-            "update": self.update.as_ref().map(|u| &u.version), "updating": self.updating, "fps": self.fps, "maximized": maximized, "layering": self.layering,
+            "update": self.update.as_ref().map(|u| &u.version), "updating": self.updating, "fps": self.fps, "maximized": maximized, "layering": self.layering, "program": std::env::current_exe().ok(),
             "graphics": self.view.as_ref().map(|v| &v.renderer.kit.gpu.adapter_name),
             "confirm": self.asking.as_ref().map(|_| json!({ "text": "Some maps have changes you haven't saved.", "buttons": [["Save", "answer_save"], ["Don't save", "answer_discard"], ["Cancel", "answer_cancel"]] })),
             "map": self.editor.as_ref().map(Editor::state),
@@ -637,7 +605,7 @@ impl App {
                 let overlay = e.overlay();
                 e.stats = e.scene.draw(&mut v.renderer, &view, size, &e.cam, &overlay);
             }
-            None => drop(v.renderer.draw(&view, size, &Camera { eye: [0.0; 3], yaw: 0.0, pitch: 0.0 }, &[], &[], &[], 0.0)),
+            None => drop(v.renderer.draw(&view, size, &Camera { eye: [0.0; 3], yaw: 0.0, pitch: 0.0, near: Camera::NEAR }, &[], &[], &[], 0.0)),
         }
         out.present();
         self.frames += 1;

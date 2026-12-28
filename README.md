@@ -15,17 +15,17 @@ the game yet.
 
 1. Prove it on more PCs, and fix what that turns up.
 2. Normal maps, tree tints, better water, and the finer points of DLC loading.
-3. Interiors: edit what's inside an MLO, its rooms and portals.
-4. Collision, paths, navigation meshes and the archive explorer.
+3. Interiors in the app itself: click and move what's inside an MLO. The AI server can already edit them.
+4. Collision for new interiors, paths, navigation meshes and the archive explorer.
 
 ## What works
 
 | Format | Read | Write |
 |---|---|---|
-| `.ydr`, `.ydd`, `.yft` models | meshes, materials, embedded textures | no |
+| `.ydr`, `.ydd`, `.yft` models | meshes, materials, embedded textures | export to `.glb` |
 | `.ytd` textures | DXT1/3/5, BC4/5/7, uncompressed | export to `.dds` |
 | `.ymap` placements | every field, using the schema inside the file | add, delete and change entities, or make a new map |
-| `.ytyp` types | every field, including MLO rooms and entities | no |
+| `.ytyp` types | every field, including MLO rooms and entities | new types for your models; make and change MLOs, rooms, portals |
 | `.rpf` archives | encrypted and not, nested | yes, unencrypted |
 
 Not yet: `.ybn` collision,
@@ -67,6 +67,27 @@ the view updates by itself within a few seconds. The folder is remembered for ne
 
 `Mapsmith.exe "C:\path\to\GTA V" --on-top C:\server\resources\my_mlo` does the same.
 
+### Let an AI edit
+
+Mapsmith includes an [MCP](https://modelcontextprotocol.io) server, so Claude and other AI apps can
+search the game's models, edit maps, build interiors (MLOs) out of existing pieces, take models
+out for Blender, and look at pictures of the result. Try "build me a small garage MLO at
+these coordinates, using the game's own props".
+
+1. Open your GTA V folder in Mapsmith once, so it knows where the game is.
+2. Choose **On top**, then **Copy AI setup**.
+3. In the Claude desktop app, open **Settings**, **Developer**, **Edit Config**, paste it in, and restart the
+   app completely. For Claude Code, run this in Command Prompt instead:
+
+       claude mcp add --scope user mapsmith -- "%LOCALAPPDATA%\Programs\Mapsmith\Mapsmith.exe" --mcp
+
+4. Tell the AI which resource folder to use, and add the same folder with **Add on top** to watch it work.
+
+It writes only to that folder, reads every file back before keeping it, and can undo what it did.
+It can't make new geometry or collision yet, so floors need models that already have
+collision. Interiors it makes have been read back with CodeWalker's code but are new to the
+game itself, so try them on a test server first.
+
 ### If it's slow, or something is missing
 
 **Report** has the draw distance and texture quality, and lists models and textures it couldn't
@@ -107,6 +128,8 @@ together. Files stay in your browser.
 `MAPSMITH_SAMPLES=path/to/stream cargo test`. To test streaming without the game, build a
 pretend city from any folder of models: `cargo run --example test_city MODELS OUT`. Push to a
 branch called `ui-test` to click through the app on Windows and get screenshots.
+`python tests/mcp.py MAPSMITH FOLDER EMPTY_FOLDER` works the AI server the way an AI app would, and the
+`file check` job reads what Mapsmith writes with CodeWalker's code.
 
 ## Releasing
 

@@ -607,7 +607,7 @@ impl Editor {
 }
 
 /// Write beside the old file first, keep one copy of the original, then swap.
-fn write_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(p) = path.parent() {
         fs::create_dir_all(p)?;
     }

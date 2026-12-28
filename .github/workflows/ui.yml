@@ -29,6 +29,8 @@ jobs:
           mkdir -p one mine/stream && cp models/stream/shell_office1.ydr one
           cargo run --release --locked -p mapsmith-core --example test_city one/ mine/stream 1
           rm mine/stream/city_lod.ymap && mv mine/stream/city_0_0.ymap mine/stream/my_mlo.ymap
+      # The AI server, over real pipes to the real program.
+      - run: python tests/mcp.py target/release/mapsmith-app.exe city made shots/ai || (mkdir -p shots; exit 1)
       - run: ./tests/windows-ui.ps1 -Exe target/release/mapsmith-app.exe -City city -Out shots
         shell: pwsh
       - if: always()

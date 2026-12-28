@@ -55,15 +55,20 @@ $('goto').onkeydown = e => { if (e.key === 'Enter') { act('goto', { at: e.target
 $('layers').onclick = e => { const b = e.target.closest('[data-layer]'); if (b) act(b.dataset.what, { index: +b.dataset.layer }); };
 $('detail').oninput = e => act('detail', { value: +e.target.value });
 $('textures').onchange = e => act('textures', { value: +e.target.value });
-$('copy').onclick = () => {
-  const m = S.map, s = m.stats, t = document.createElement('textarea');
-  t.value = [`Mapsmith ${S.version}`, `Graphics: ${S.graphics}, ${s.memory} MB used`, `Folder: ${S.folder}`, `On top: ${m.layers.map(l => l.name).join(', ') || 'nothing'}`,
+// Put text on the clipboard, and say so on the button for a moment.
+const copy = (button, text) => {
+  const t = document.createElement('textarea'), was = button.dataset.was ??= button.textContent; t.value = text;
+  document.body.append(t); t.select(); const ok = document.execCommand('copy'); t.remove();
+  button.textContent = ok ? 'Copied' : "Couldn't copy"; setTimeout(() => button.textContent = was, 2000);
+};
+$('ai').onclick = e => copy(e.target, JSON.stringify({ mcpServers: { mapsmith: { command: S.program, args: ['--mcp'] } } }, null, 2));
+$('copy').onclick = e => {
+  const m = S.map, s = m.stats;
+  copy(e.target, [`Mapsmith ${S.version}`, `Graphics: ${S.graphics}, ${s.memory} MB used`, `Folder: ${S.folder}`, `On top: ${m.layers.map(l => l.name).join(', ') || 'nothing'}`,
     `${S.fps} fps, ${s.objects} objects, ${s.triangles} triangles, ${s.draws} draws, ${s.waiting} still loading`,
     `Milliseconds a frame: loading ${m.times[0]}, choosing ${m.times[1]}, culling ${m.times[2]}, drawing ${m.times[3]}`,
     `Draw distance ${m.detail.toFixed(1)}, textures ${m.textures}, window ${innerWidth} x ${innerHeight}`, `At ${m.eye.join(', ')}`,
-    `Missing textures (${m.missingCount}):`, ...m.missing.map(([a, b]) => `  ${a} in ${b}`), `Files that didn't open (${m.problems.length}):`, ...m.problems.map(p => '  ' + p)].join('\n');
-  document.body.append(t); t.select(); const ok = document.execCommand('copy'); t.remove();
-  $('copy').textContent = ok ? 'Copied' : "Couldn't copy"; setTimeout(() => $('copy').textContent = 'Copy report', 2000);
+    `Missing textures (${m.missingCount}):`, ...m.missing.map(([a, b]) => `  ${a} in ${b}`), `Files that didn't open (${m.problems.length}):`, ...m.problems.map(p => '  ' + p)].join('\n'));
 };
 $('update').onclick = () => act('update');
 $('recent').onclick = e => { const r = e.target.closest('[data-path]'); if (r) act('open', { path: r.dataset.path }); };

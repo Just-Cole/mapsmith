@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-type Seen = HashMap<PathBuf, (u64, Option<SystemTime>)>;
+pub type Seen = HashMap<PathBuf, (u64, Option<SystemTime>)>;
 pub type Keys = HashSet<(Kind, u32)>;
 
 #[derive(Default, Clone)]
@@ -17,7 +17,8 @@ pub fn keys(folder: &Path) -> Keys {
     GameDir::scan(folder, None, |_| {}).map(|d| d.keys().collect()).unwrap_or_default()
 }
 
-fn look(folders: &[PathBuf]) -> Seen {
+/// Every file that matters, with its size and time.
+pub fn look(folders: &[PathBuf]) -> Seen {
     let mut out = Seen::new();
     let mut stack = folders.to_vec();
     while let Some(d) = stack.pop() {
@@ -34,10 +35,20 @@ fn look(folders: &[PathBuf]) -> Seen {
 }
 
 /// What differs between two looks.
-fn compare(a: &Seen, b: &Seen) -> HashSet<PathBuf> {
+pub fn compare(a: &Seen, b: &Seen) -> HashSet<PathBuf> {
     let gone = a.keys().filter(|p| !b.contains_key(*p));
     let new = b.iter().filter(|(p, s)| a.get(*p) != Some(s)).map(|x| x.0);
     gone.chain(new).cloned().collect()
+}
+
+/// The assets that changed files hold.
+pub fn affected(changed: &HashSet<PathBuf>, folders: &[PathBuf]) -> Keys {
+    let mut k: Keys = changed.iter().filter_map(|p| key_of(p)).collect();
+    // Something in an archive changed, and there's no telling what.
+    if changed.iter().any(|p| key_of(p).is_none()) {
+        folders.iter().for_each(|w| k.extend(keys(w)));
+    }
+    k
 }
 
 impl Watch {
@@ -65,11 +76,7 @@ impl Watch {
                 if !more.is_empty() {
                     changed.extend(more);
                 } else if !changed.is_empty() {
-                    let mut k: Keys = changed.iter().filter_map(|p| key_of(p)).collect();
-                    // Something in an archive changed, and there's no telling what.
-                    if changed.iter().any(|p| key_of(p).is_none()) {
-                        watched.iter().for_each(|w| k.extend(keys(w)));
-                    }
+                    let k = affected(&changed, &watched);
                     changed.clear();
                     if !tell(k) {
                         return;

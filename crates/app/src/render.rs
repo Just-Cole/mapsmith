@@ -96,6 +96,8 @@ pub struct Camera {
     /// Clockwise from north (+y), radians.
     pub yaw: f32,
     pub pitch: f32,
+    /// Nothing closer than this is drawn.
+    pub near: f32,
 }
 
 type V3 = [f32; 3];
@@ -108,7 +110,7 @@ impl Camera {
         let ((sy, cy), (sp, cp)) = (self.yaw.sin_cos(), self.pitch.sin_cos());
         ([sy * cp, cy * cp, sp], [cy, -sy, 0.0], [-sy * sp, -cy * sp, cp])
     }
-    const NEAR: f32 = 0.1;
+    pub const NEAR: f32 = 0.1;
     fn tan(aspect: f32) -> (f32, f32) {
         let t = 0.5f32;
         (t * aspect, t)
@@ -118,7 +120,7 @@ impl Camera {
         let (f, r, u) = self.axes();
         let (tx, ty) = Self::tan(aspect);
         let col = |i: usize| [r[i] / tx, u[i] / ty, 0.0, f[i]];
-        [col(0), col(1), col(2), [0.0, 0.0, Self::NEAR, 0.0]]
+        [col(0), col(1), col(2), [0.0, 0.0, self.near, 0.0]]
     }
     /// Direction through a point on screen, given as 0 to 1 across and down.
     pub fn ray(&self, x: f32, y: f32, aspect: f32) -> V3 {

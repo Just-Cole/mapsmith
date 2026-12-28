@@ -182,8 +182,15 @@ impl GameDir {
                 self.parents.push(asset);
                 return;
             }
+            // Files hold only hashes, so an interior in thing_types.ytyp is found to be "thing" here.
+            if let Some(thing) = stem.strip_suffix("_types") {
+                self.names.entry(name_hash(thing)).or_insert_with(|| thing.to_string());
+            }
             self.names.insert(name, stem);
             self.assets.insert((kind, name), asset);
+        } else if let Some(stem) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".ybn")) {
+            // Interiors are named after their collision, which is often the only place that says so.
+            self.names.insert(name_hash(stem), stem.to_ascii_lowercase());
         }
     }
 

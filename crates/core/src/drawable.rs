@@ -15,6 +15,8 @@ pub struct Drawable {
     /// High, medium, low, very low.
     pub lods: [Vec<Mesh>; 4],
     pub textures: Vec<Texture>,
+    /// Carries its own collision.
+    pub solid: bool,
 }
 
 pub struct Shader {
@@ -43,7 +45,7 @@ pub struct Mesh {
 
 pub fn read_ydr(res: &Resource) -> Result<Drawable> {
     match res.version {
-        165 => read_drawable(res, 0x5000_0000),
+        165 => Ok(Drawable { solid: res.u64(0x5000_00C8)? != 0, ..read_drawable(res, 0x5000_0000)? }),
         159 => Err(Error::Unsupported("models from GTA V Enhanced".into())),
         v => Err(Error::Format(format!("not a model (resource version {v})"))),
     }
@@ -65,7 +67,7 @@ pub fn read_yft(r: &Resource) -> Result<Drawable> {
     if r.version != 162 {
         return Err(Error::Unsupported(format!("fragment version {}", r.version)));
     }
-    read_drawable(r, r.u64(0x5000_0030)?)
+    Ok(Drawable { solid: true, ..read_drawable(r, r.u64(0x5000_0030)?)? })
 }
 
 fn read_drawable(r: &Resource, p: u64) -> Result<Drawable> {
@@ -99,6 +101,7 @@ fn read_drawable(r: &Resource, p: u64) -> Result<Drawable> {
         shaders,
         lods,
         textures,
+        solid: false,
     })
 }
 

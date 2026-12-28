@@ -4,7 +4,7 @@ use crate::render::{Kit, Model, Texture};
 use mapsmith_core::gamedir::{Asset, GameDir, Kind};
 use mapsmith_core::map::{read_ymap, read_ytyp, Archetype, Ymap};
 use mapsmith_core::world::MapInfo;
-use mapsmith_core::{drawable, hash::name_hash, resource::Resource, texture};
+use mapsmith_core::{drawable, hash::{joaat, name_hash}, resource::Resource, texture};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::path::PathBuf;
@@ -306,27 +306,50 @@ impl Library {
                 Ok(Loaded::Textures(list.iter().filter_map(|t| pack_texture(t, &r, kit)).map(|t| (t.name, kit.texture(&t))).collect()))
             }
             Key::Model(n) => {
-                let a = self.archetypes.get(&n);
-                let asset = a.map(|a| a.asset_name).filter(|h| *h != 0).unwrap_or(n);
-                if let Some(f) = a.filter(|a| a.drawable_dictionary != 0).and_then(|a| self.dir.find(Kind::Ydd, a.drawable_dictionary)) {
-                    let r = read(f)?;
-                    let list = drawable::read_ydd(&r).map_err(|e| e.to_string())?;
-                    let d = list.iter().find(|d| d.0 == asset || d.0 == n).ok_or("model not in its dictionary")?;
-                    return Ok(Loaded::Model(Box::new(kit.model(pack_model(&d.1, &r, kit)))));
-                }
-                for name in [asset, n] {
-                    if let Some(f) = self.dir.find(Kind::Ydr, name) {
-                        let r = read(f)?;
-                        return Ok(Loaded::Model(Box::new(kit.model(pack_model(&drawable::read_ydr(&r).map_err(|e| e.to_string())?, &r, kit)))));
-                    }
-                    if let Some(f) = self.dir.find(Kind::Yft, name) {
-                        let r = read(f)?;
-                        return Ok(Loaded::Model(Box::new(kit.model(pack_model(&drawable::read_yft(&r).map_err(|e| e.to_string())?, &r, kit)))));
-                    }
-                }
-                Err("model not found".into())
+                let (_, r, d) = self.model(n)?;
+                Ok(Loaded::Model(Box::new(kit.model(pack_model(&d, &r, kit)))))
             }
         }
+    }
+
+    /// Find a model by its type's name, wherever its file is.
+    pub fn model(&self, n: u32) -> Result<(Asset, Resource, drawable::Drawable), String> {
+        let read = |a: &Asset| self.dir.load(a).and_then(|b| Resource::parse(&b)).map_err(|e| e.to_string());
+        let a = self.archetypes.get(&n);
+        let asset = a.map(|a| a.asset_name).filter(|h| *h != 0).unwrap_or(n);
+        if let Some(f) = a.filter(|a| a.drawable_dictionary != 0).and_then(|a| self.dir.find(Kind::Ydd, a.drawable_dictionary)) {
+            let r = read(f)?;
+            let list = drawable::read_ydd(&r).map_err(|e| e.to_string())?;
+            let d = list.into_iter().find(|d| d.0 == asset || d.0 == n).ok_or("model not in its dictionary")?;
+            return Ok((f.clone(), r, d.1));
+        }
+        for name in [asset, n] {
+            if let Some(f) = self.dir.find(Kind::Ydr, name) {
+                let r = read(f)?;
+                let d = drawable::read_ydr(&r).map_err(|e| e.to_string())?;
+                return Ok((f.clone(), r, d));
+            }
+            if let Some(f) = self.dir.find(Kind::Yft, name) {
+                let r = read(f)?;
+                let d = drawable::read_yft(&r).map_err(|e| e.to_string())?;
+                return Ok((f.clone(), r, d));
+            }
+        }
+        Err("model not found".into())
+    }
+
+    /// Where a type's textures should be, nearest relation first.
+    pub fn texture_chain(&self, archetype: u32) -> Vec<u32> {
+        let mut chain = vec![];
+        let mut next = self.archetypes.get(&archetype).map(|t| t.texture_dictionary).filter(|t| *t != 0);
+        while let Some(t) = next.filter(|t| !chain.contains(t)) {
+            chain.push(t);
+            next = self.parents.get(&t).copied();
+        }
+        if self.maps.len() > 1000 {
+            chain.extend(SHARED);
+        }
+        chain
     }
 }
 
@@ -410,6 +433,9 @@ fn pack_model(d: &drawable::Drawable, r: &Resource, kit: &Kit) -> ModelData {
     }
     m
 }
+
+/// Dictionaries the game keeps loaded at all times.
+const SHARED: [u32; 2] = [joaat("mapdetail"), joaat("vehshare")];
 
 struct Queue {
     /// Furthest first, so workers can pop from the end.
