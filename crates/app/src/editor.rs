@@ -292,10 +292,10 @@ impl Editor {
             self.say("Nothing to save");
             return Ok(vec![]);
         }
-        let folder = if todo.iter().any(|m| self.docs[m].path.is_none()) {
+        // The game's own folder is for the game. Edits belong in a resource or mod folder.
+        let game = fs::read_dir(&self.root).is_ok_and(|d| d.flatten().any(|e| e.file_name().eq_ignore_ascii_case("GTA5.exe")));
+        let folder = if game || todo.iter().any(|m| self.docs[m].path.is_none()) {
             let Some(f) = self.save_to.clone() else { return Ok(vec![Ask::SaveFolder]) };
-            // The game's own folder is for the game. Edits belong in a resource or mod folder.
-            let game = fs::read_dir(&self.root).is_ok_and(|d| d.flatten().any(|e| e.file_name().eq_ignore_ascii_case("GTA5.exe")));
             if game && f.canonicalize().ok().zip(self.root.canonicalize().ok()).is_some_and(|(f, r)| f.starts_with(r)) {
                 self.save_to = None;
                 return Err("Choose a folder outside your GTA V folder, so the game's own files stay as they are".into());
@@ -310,7 +310,7 @@ impl Editor {
             let now = self.scene.world.map(*m).unwrap().clone();
             let bytes = mapedit::write(&d.source, &now.entities, |a| self.scene.radius(a)).and_then(|r| r.to_bytes()).map_err(|e| format!("{}: {e}", d.name))?;
             mapedit::verify(&bytes, &now.entities).map_err(|e| format!("{}: {e}", d.name))?;
-            let path = match (&d.path, &folder) {
+            let path = match (d.path.as_ref().filter(|_| !game), &folder) {
                 (Some(p), _) => p.clone(),
                 (None, Some(f)) => f.join("stream").join(format!("{}.ymap", d.name)),
                 _ => unreachable!(),
