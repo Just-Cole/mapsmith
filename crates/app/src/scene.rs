@@ -1,10 +1,11 @@
 //! Ties streaming, the map and the renderer together, once per frame.
 
 use crate::render::{dot, Camera, Dot, Group, Instance, Kit, Model, Renderer, Stats, Texture};
-use crate::stream::{Key, Library, Loaded, Streamer};
+use crate::stream::{pack_solid, Key, Library, Loaded, Streamer};
+use mapsmith_core::bounds::{crossing, Poly};
 use mapsmith_core::gamedir::Kind;
 use mapsmith_core::map::Ymap;
-use mapsmith_core::world::{rotate, Visible, World};
+use mapsmith_core::world::{rotate, Visible, World, NONE};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
@@ -49,6 +50,12 @@ pub struct Scene {
     /// By kind, the world's small number for an archetype.
     models: Vec<Option<Slot<Model>>>,
     textures: HashMap<u32, Slot<HashMap<u32, Arc<Texture>>>>,
+    /// Show what's solid in place of what's seen.
+    pub solid_view: bool,
+    /// Collision by kind, for that view.
+    solids: Vec<Option<Slot<Model>>>,
+    /// Collision that has been made but not saved, by interior. Wins over the files.
+    made: HashMap<u32, Arc<Vec<Poly>>>,
     failed_maps: HashSet<u32>,
     /// Maps that have arrived but aren't joined in yet. Joining goes over the whole map, so
     /// it's done for several at a time.
@@ -82,6 +89,9 @@ impl Scene {
             missing: BTreeMap::new(),
             models: vec![],
             textures: HashMap::new(),
+            solid_view: false,
+            solids: vec![],
+            made: HashMap::new(),
             failed_maps: HashSet::new(),
             arrived: vec![],
             joined: Instant::now(),
@@ -103,6 +113,7 @@ impl Scene {
         let hit = |k: Kind, n: u32| changed.is_none_or(|c| c.contains(&(k, n)));
         let old: Vec<(u32, Slot<Model>)> = std::mem::take(&mut self.models).into_iter().zip(&self.world.kinds).filter_map(|(m, n)| Some((*n, m?))).collect();
         self.world.redefine(lib.maps.clone(), lib.archetypes.clone());
+        self.solids.clear();
         self.world.pinned = lib.layers.iter().flat_map(|l| l.maps.clone()).collect();
         for (n, mut slot) in old {
             // Anything that failed gets another go, because the new files may be what it lacked.
@@ -146,6 +157,7 @@ impl Scene {
     pub fn set_texture_size(&mut self, n: usize) {
         if self.kit.texture_size.swap(n, Relaxed) != n {
             self.models.clear();
+            self.solids.clear();
             self.textures.clear();
             self.seen.clear();
             self.streamer = Streamer::new(self.lib.clone(), self.kit.clone());
@@ -174,22 +186,29 @@ impl Scene {
             let Some((key, result)) = self.streamer.poll() else { break };
             let f = self.frame;
             let slot = match key {
-                Key::Model(n) => self.world.kind(n) as usize,
+                Key::Model(n) | Key::Solid(n) => self.world.kind(n) as usize,
                 _ => 0,
             };
             if self.models.len() <= slot {
                 self.models.resize_with(slot + 1, || None);
             }
+            if self.solids.len() <= slot {
+                self.solids.resize_with(slot + 1, || None);
+            }
             self.fresh = true;
             match (key, result) {
                 (Key::Map(n), Ok(Loaded::Map(m))) => self.arrived.push((n, m)),
                 (Key::Model(_), Ok(Loaded::Model(m))) => self.models[slot] = Some(Slot::Ready(*m, f)),
+                (Key::Solid(_), Ok(Loaded::Model(m))) => self.solids[slot] = Some(Slot::Ready(*m, f)),
+                // Nothing to show, and no use asking again.
+                (Key::Solid(_), _) => self.solids[slot] = Some(Slot::Failed),
                 (Key::Textures(n), Ok(Loaded::Textures(set))) => drop(self.textures.insert(n, Slot::Ready(set, f))),
                 (key, r) => {
                     let why = r.err().unwrap_or_else(|| "unexpected contents".into());
                     *self.failures.entry(why).or_default() += 1;
                     match key {
                         Key::Map(n) => drop(self.failed_maps.insert(n)),
+                        Key::Solid(_) => {}
                         Key::Model(_) => self.models[slot] = Some(Slot::Failed),
                         Key::Textures(n) => drop(self.textures.insert(n, Slot::Failed)),
                     }
@@ -316,6 +335,31 @@ impl Scene {
                 m.done = true;
             }
         }
+        if self.solid_view {
+            let own = std::mem::take(&mut self.made);
+            for (n, polys) in &own {
+                let k = self.world.kind(*n) as usize;
+                if self.solids.len() <= k {
+                    self.solids.resize_with(k + 1, || None);
+                }
+                if self.solids[k].is_none() {
+                    self.solids[k] = Some(if polys.is_empty() { Slot::Failed } else { Slot::Ready(self.kit.model(pack_solid(polys)), frame) });
+                }
+            }
+            self.made = own;
+            let alone: Vec<u32> = self.lib.solids.iter().map(|n| self.world.kind(*n)).collect();
+            self.solids.resize_with(self.world.kinds.len().max(self.solids.len()), || None);
+            let mut asked = HashSet::new();
+            for (k, d) in self.seen.iter().chain(&self.world.open).map(|v| (v.kind, v.distance)).chain(alone.into_iter().map(|k| (k, 0.0))) {
+                match &mut self.solids[k as usize] {
+                    Some(Slot::Ready(_, used)) => *used = frame,
+                    Some(Slot::Failed) => {}
+                    None => if asked.insert(k) {
+                        wants.push((Key::Solid(self.world.kinds[k as usize]), d));
+                    }
+                }
+            }
+        }
         self.waiting = wants.len() + self.arrived.len();
         self.streamer.want(wants);
     }
@@ -355,12 +399,18 @@ impl Scene {
         let aspect = size.0 as f32 / size.1 as f32;
         let tiny = TINY / self.lod_scale.max(0.5);
         self.buckets.iter_mut().for_each(Vec::clear);
-        if self.buckets.len() < self.models.len() * LEVELS {
-            self.buckets.resize_with(self.models.len() * LEVELS, Vec::new);
+        let mut extra: Vec<Visible> = vec![];
+        if self.solid_view {
+            extra.extend(&self.world.open);
+            extra.extend(self.lib.solids.iter().filter_map(|n| self.world.kind_if_met(*n)).map(|kind| Visible { kind, position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 2], distance: 0.0, source: (0, 0), part: NONE }));
+        }
+        let models = if self.solid_view { &self.solids } else { &self.models };
+        if self.buckets.len() < models.len() * LEVELS {
+            self.buckets.resize_with(models.len() * LEVELS, Vec::new);
         }
         let mut order: Vec<(f32, u32)> = vec![];
-        for v in &self.seen {
-            let Some(Some(Slot::Ready(m, _))) = self.models.get(v.kind as usize) else { continue };
+        for v in self.seen.iter().chain(&extra) {
+            let Some(Some(Slot::Ready(m, _))) = models.get(v.kind as usize) else { continue };
             let at: [f32; 3] = std::array::from_fn(|i| v.position[i] - cam.eye[i]);
             let far = dot(at, at).sqrt();
             let radius = m.radius * v.scale[0].abs().max(v.scale[1].abs());
@@ -381,7 +431,7 @@ impl Scene {
         let mut groups = Vec::with_capacity(order.len());
         for (_, b) in order {
             let b = b as usize;
-            let Some(Some(Slot::Ready(model, _))) = self.models.get(b / LEVELS) else { continue };
+            let Some(Some(Slot::Ready(model, _))) = models.get(b / LEVELS) else { continue };
             let from = instances.len() as u32;
             instances.extend_from_slice(&self.buckets[b]);
             groups.push(Group { model, level: b % LEVELS, copies: from..instances.len() as u32 });
@@ -402,10 +452,32 @@ impl Scene {
         self.world.archetypes.get(&archetype).map(|a| a.radius).filter(|r| *r > 0.0).or_else(|| self.model(archetype).map(|m| m.radius)).unwrap_or(10.0)
     }
 
+    /// Forget the collision on show for something, or show this in its place until it's saved.
+    pub fn show_solid(&mut self, n: u32, polys: Option<Arc<Vec<Poly>>>) {
+        match polys {
+            Some(p) => drop(self.made.insert(n, p)),
+            None => drop(self.made.remove(&n)),
+        }
+        if let Some(s) = self.world.kind_if_met(n).and_then(|k| self.solids.get_mut(k as usize)) {
+            *s = None;
+        }
+        self.fresh = true;
+    }
+
+    /// What's on screen now.
+    pub fn seen(&self) -> &[Visible] {
+        &self.seen
+    }
+
     /// The nearest thing along a ray from the camera, and how far away it is.
     pub fn pick(&self, eye: [f32; 3], dir: [f32; 3], skip: Option<(u32, u32)>) -> Option<((u32, u32), f32)> {
-        let mut best: Option<((u32, u32), f32)> = None;
-        for v in self.seen.iter().filter(|v| Some(v.source) != skip) {
+        self.pick_from(eye, dir, |v| Some(v.source) != skip).map(|(v, d)| (v.source, d))
+    }
+
+    /// The same, among those that pass a test.
+    pub fn pick_from(&self, eye: [f32; 3], dir: [f32; 3], want: impl Fn(&Visible) -> bool) -> Option<(&Visible, f32)> {
+        let mut best: Option<(&Visible, f32)> = None;
+        for v in self.seen.iter().filter(|v| want(v)) {
             let Some(Some(Slot::Ready(m, _))) = self.models.get(v.kind as usize) else { continue };
             let s = [v.scale[0], v.scale[0], v.scale[1]];
             if s.contains(&0.0) {
@@ -424,9 +496,9 @@ impl Scene {
             }
             let limit = best.map_or(f32::MAX, |b| b.1);
             for t in &m.solid.triangles {
-                if let Some(at) = hit(o, d, t.map(|i| m.solid.points[i as usize])).filter(|t| *t < limit) {
+                if let Some(at) = crossing(o, d, t.map(|i| m.solid.points[i as usize])).filter(|t| *t < limit) {
                     if best.is_none_or(|b| at < b.1) {
-                        best = Some((v.source, at));
+                        best = Some((v, at));
                     }
                 }
             }
@@ -443,46 +515,15 @@ impl Scene {
         };
         let old = self.frame.saturating_sub(KEEP_FRAMES);
         let count = |s: &Self| {
-            let m: usize = s.models.iter().map(|s| if let Some(Slot::Ready(m, _)) = s { m.bytes } else { 0 }).sum();
+            let m: usize = s.models.iter().chain(&s.solids).map(|s| if let Some(Slot::Ready(m, _)) = s { m.bytes } else { 0 }).sum();
             m + s.textures.values().map(|s| if let Slot::Ready(t, _) = s { t.values().map(|t| t.bytes).sum() } else { 0 }).sum::<usize>()
         };
         self.memory = count(self);
         if self.memory > budget {
+            self.solids.iter_mut().filter(|s| matches!(s, Some(Slot::Ready(_, used)) if *used < old)).for_each(|s| *s = None);
             self.models.iter_mut().filter(|s| matches!(s, Some(Slot::Ready(_, used)) if *used < old)).for_each(|s| *s = None);
             self.textures.retain(|_, s| !matches!(s, Slot::Ready(_, used) if *used < old));
             self.memory = count(self);
         }
-    }
-}
-
-/// Where a ray crosses a triangle, from either side (Moller and Trumbore, 1997).
-fn hit(o: [f32; 3], d: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -> Option<f32> {
-    let sub = |a: [f32; 3], b: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| a[i] - b[i]) };
-    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-    let (e, f) = (sub(b, a), sub(c, a));
-    let p = cross(d, f);
-    let det = dot(e, p);
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let t = sub(o, a);
-    let u = dot(t, p) / det;
-    let q = cross(t, e);
-    let v = dot(d, q) / det;
-    let at = dot(f, q) / det;
-    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && at > 0.0).then_some(at)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rays_hit_triangles_from_both_sides() {
-        let t = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]];
-        assert_eq!(hit([1.0, 1.0, 5.0], [0.0, 0.0, -1.0], t), Some(5.0));
-        assert_eq!(hit([1.0, 1.0, -5.0], [0.0, 0.0, 1.0], t), Some(5.0));
-        assert_eq!(hit([3.0, 3.0, 5.0], [0.0, 0.0, -1.0], t), None);
-        assert_eq!(hit([1.0, 1.0, 5.0], [0.0, 0.0, 1.0], t), None);
     }
 }

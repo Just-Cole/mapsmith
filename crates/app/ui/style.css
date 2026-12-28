@@ -27,7 +27,7 @@ header b{font-weight:600;margin-right:6px}
 aside{background:var(--side);display:flex;flex-direction:column;flex:none}
 #left{width:290px;border-right:1px solid var(--line)}
 #right{width:280px;border-left:1px solid var(--line);overflow:auto}
-nav{display:flex;border-bottom:1px solid var(--line);flex:none}
+nav{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--line);flex:none}
 nav button{flex:1 0 auto;height:34px;padding:0 6px;border-radius:0;color:var(--dim)}
 nav button[aria-selected=true]{color:#fff;box-shadow:inset 0 -2px var(--focus)}
 aside section{flex:1;min-height:0;display:flex;flex-direction:column}
@@ -92,3 +92,11 @@ footer.bad{background:#a1260d}
 #modal-buttons{display:flex;gap:8px;justify-content:flex-end}
 @media(max-width:1250px){#left{width:230px}#right{width:236px}#tools button{padding:0 7px}#tools i{margin:0 2px}}
 @media(max-width:1080px){#left{width:200px}#right{width:220px}#goto{display:none}.nums{gap:4px}.nums input{padding:0 4px}}
+
+#left .scroll{flex:1;overflow:auto;min-height:0}
+#left .head{display:flex;align-items:center;justify-content:space-between;padding:10px 12px 4px}
+#left .head h2{margin:0;font-size:12px;font-weight:600;color:var(--dim)}
+#in-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;align-self:center}
+#in-check div{padding:4px 12px;color:var(--warn);font-size:12px}
+#inspector select{width:100%}
+#inspector .acts{display:flex;gap:6px;margin:12px 12px 0;flex-wrap:wrap}#inspector .acts button:not(.primary){border:1px solid var(--line)}

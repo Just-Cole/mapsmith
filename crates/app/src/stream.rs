@@ -2,6 +2,8 @@
 
 use crate::render::{Kit, Model, Texture};
 use mapsmith_core::gamedir::{Asset, GameDir, Kind};
+use mapsmith_core::bounds::{self, Poly};
+use mapsmith_core::mlo::{self, Mlo};
 use mapsmith_core::map::{read_ymap, read_ytyp, Archetype, Ymap};
 use mapsmith_core::world::MapInfo;
 use mapsmith_core::{drawable, hash::{joaat, name_hash}, resource::Resource, texture};
@@ -19,6 +21,8 @@ pub enum Key {
     Model(u32),
     /// Texture dictionary by name.
     Textures(u32),
+    /// The collision of an archetype, or of a file that stands by itself.
+    Solid(u32),
 }
 
 pub struct Part {
@@ -85,6 +89,8 @@ pub enum Loaded {
     Map(Arc<Ymap>),
     Model(Box<Model>),
     Textures(HashMap<u32, Arc<Texture>>),
+    /// There's nothing there, which is fine.
+    Nothing,
 }
 
 /// Where every texture in the game is, by name. Built once, when something can't be found
@@ -127,6 +133,10 @@ pub struct Library {
     /// Which loose .ytd holds each texture, for models that don't say where theirs are.
     pub loose_textures: HashMap<u32, u32>,
     pub problems: Vec<String>,
+    /// Which .ytyp each interior is defined in.
+    pub homes: HashMap<u32, u32>,
+    /// Collision files on top that stand by themselves.
+    pub solids: Vec<u32>,
 }
 
 pub fn threads() -> usize {
@@ -148,7 +158,7 @@ impl Library {
                     let r = dir.load(a).and_then(|b| Resource::parse(&b)).and_then(|r| {
                         if a.kind == Kind::Ytyp {
                             let v = read_ytyp(&r)?;
-                            archetypes.lock().unwrap().extend(v.into_iter().map(|t| (a.order, t)));
+                            archetypes.lock().unwrap().extend(v.into_iter().map(|t| (a.order, a.name, t)));
                         } else {
                             let m = read_ymap(&r)?;
                             // The file name is the identity; the name inside is sometimes wrong.
@@ -164,15 +174,18 @@ impl Library {
             }
         });
         // Types can be defined twice, and the threads finish in any order, so settle it here.
-        let mut types: Vec<(u32, Archetype)> = archetypes.into_inner().unwrap();
+        let mut types: Vec<(u32, u32, Archetype)> = archetypes.into_inner().unwrap();
         types.sort_by_key(|t| t.0);
+        let homes = types.iter().filter(|t| !t.2.rooms.is_empty()).map(|t| (t.2.name, t.1)).collect();
         let mut lib = Library {
             strays: Default::default(),
             layers: vec![],
             parents: dir.texture_parents(),
             loose_textures: HashMap::new(),
             maps: maps.into_inner().unwrap(),
-            archetypes: types.into_iter().map(|(_, t)| (t.name, t)).collect(),
+            archetypes: types.into_iter().map(|(_, _, t)| (t.name, t)).collect(),
+            homes,
+            solids: vec![],
             problems: problems.into_inner().unwrap(),
             dir,
         };
@@ -205,6 +218,7 @@ impl Library {
                 match lib.dir.load(a).and_then(|b| Resource::parse(&b)).and_then(|r| read_ytyp(&r)) {
                     Ok(v) => {
                         layer.models.extend(v.iter().map(|t| t.name));
+                        lib.homes.extend(v.iter().filter(|t| !t.rooms.is_empty()).map(|t| (t.name, a.name)));
                         lib.archetypes.extend(v.into_iter().map(|t| (t.name, t)));
                     }
                     Err(e) => layer.problem = Some(format!("{}.ytyp: {e}", lib.dir.label(a.name))),
@@ -240,6 +254,8 @@ impl Library {
             lib.index_loose(from);
             lib.layers.push(layer);
         }
+        // Collision that belongs to no interior says where it goes in the world itself.
+        lib.solids = lib.dir.all(Kind::Ybn).iter().filter(|a| lib.dir.loose_path(a).is_some_and(|p| paths.iter().any(|f| p.starts_with(f))) && !lib.archetypes.contains_key(&a.name)).map(|a| a.name).collect();
         lib.parents = lib.dir.texture_parents();
         lib
     }
@@ -309,6 +325,33 @@ impl Library {
                 let (_, r, d) = self.model(n)?;
                 Ok(Loaded::Model(Box::new(kit.model(pack_model(&d, &r, kit)))))
             }
+            Key::Solid(n) => {
+                let polys = self.solid(n)?;
+                Ok(if polys.is_empty() { Loaded::Nothing } else { Loaded::Model(Box::new(kit.model(pack_solid(&polys)))) })
+            }
+        }
+    }
+
+    /// The file an interior is defined in, and its definition.
+    pub fn interior(&self, n: u32) -> Result<(Asset, Resource, Mlo), String> {
+        let f = self.homes.get(&n).ok_or("There's no interior by that name")?;
+        let a = self.dir.find(Kind::Ytyp, *f).ok_or("Its file has gone")?.clone();
+        let r = self.dir.load(&a).and_then(|b| Resource::parse(&b)).map_err(|e| e.to_string())?;
+        let m = mlo::read_mlos(&r).map_err(|e| e.to_string())?.into_iter().find(|m| m.name == n).ok_or("Its file has changed")?;
+        Ok((a, r, m))
+    }
+
+    /// What's solid about something: an interior's own collision file, one that stands by
+    /// itself, or what a model carries. Empty when it has none.
+    pub fn solid(&self, n: u32) -> Result<Vec<Poly>, String> {
+        let is_model = self.archetypes.get(&n).is_some_and(|a| a.rooms.is_empty() && a.mlo_entities.is_empty());
+        if is_model {
+            let (_, r, _) = self.model(n)?;
+            return bounds::read_model(&r).map_err(|e| e.to_string());
+        }
+        match self.dir.find(Kind::Ybn, n) {
+            Some(a) => self.dir.load(a).and_then(|b| Resource::parse(&b)).and_then(|r| bounds::read_ybn(&r)).map_err(|e| e.to_string()),
+            None => Ok(vec![]),
         }
     }
 
@@ -368,6 +411,24 @@ fn pack_texture(t: &texture::Texture, r: &Resource, kit: &Kit) -> Option<Texture
 /// Bytes per vertex: position, normal, uv, colour, second uv, second colour.
 pub const STRIDE: usize = 48;
 
+/// How a material is drawn.
+pub fn look(s: Option<&drawable::Shader>) -> (Look, Pass) {
+    let name = |t: &String| name_hash(t);
+    let look = match s {
+        Some(s) if s.layers.is_some() => Look::Ground(std::array::from_fn(|i| s.layers.as_ref().unwrap()[i].as_ref().map(name))),
+        Some(s) if s.name.starts_with("water") => Look::Water,
+        s => Look::Plain(s.and_then(|s| s.diffuse.as_ref()).map(name)),
+    };
+    let pass = match s.map_or(0, |s| s.bucket) {
+        _ if look == Look::Water => Pass::Glass,
+        1 | 7 => Pass::Glass,
+        2 => Pass::Decal,
+        3 => Pass::Cutout,
+        _ => Pass::Solid,
+    };
+    (look, pass)
+}
+
 fn pack_model(d: &drawable::Drawable, r: &Resource, kit: &Kit) -> ModelData {
     let mut m = ModelData {
         vertices: vec![],
@@ -387,19 +448,7 @@ fn pack_model(d: &drawable::Drawable, r: &Resource, kit: &Kit) -> ModelData {
         let mut merged: Vec<(Look, Pass, bool, Vec<u32>)> = vec![];
         for g in lod {
             let s = d.shaders.get(g.shader as usize);
-            let name = |t: &String| name_hash(t);
-            let look = match s {
-                Some(s) if s.layers.is_some() => Look::Ground(std::array::from_fn(|i| s.layers.as_ref().unwrap()[i].as_ref().map(name))),
-                Some(s) if s.name.starts_with("water") => Look::Water,
-                s => Look::Plain(s.and_then(|s| s.diffuse.as_ref()).map(name)),
-            };
-            let pass = match s.map_or(0, |s| s.bucket) {
-                _ if look == Look::Water => Pass::Glass,
-                1 | 7 => Pass::Glass,
-                2 => Pass::Decal,
-                3 => Pass::Cutout,
-                _ => Pass::Solid,
-            };
+            let (look, pass) = look(s);
             let glow = s.is_some_and(|s| s.name.starts_with("emissive"));
             let ground = matches!(look, Look::Ground(_));
             let base = (m.vertices.len() / STRIDE) as u32;
@@ -432,6 +481,43 @@ fn pack_model(d: &drawable::Drawable, r: &Resource, kit: &Kit) -> ModelData {
         m.levels.push(Level { until, parts });
     }
     m
+}
+
+/// Collision as something to look at, coloured by what it's made of.
+pub fn pack_solid(polys: &[Poly]) -> ModelData {
+    // A strip of colours, one for each material.
+    const PALETTE: u32 = 1;
+    let colors = bounds::colors();
+    let strip: Vec<u8> = (0..256).flat_map(|i| { let c = colors.get(i).copied().unwrap_or([255, 0, 255]); [c[0], c[1], c[2], 255] }).collect();
+    let mut b = [[f32::MAX; 3], [f32::MIN; 3]];
+    let mut vertices = vec![];
+    let mut count = 0;
+    for p in polys {
+        for t in p.shape.triangles() {
+            let (e, f): ([f32; 3], [f32; 3]) = (std::array::from_fn(|i| t[1][i] - t[0][i]), std::array::from_fn(|i| t[2][i] - t[0][i]));
+            let n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+            let l = n.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-12);
+            for c in t {
+                (0..3).for_each(|i| (b[0][i], b[1][i]) = (b[0][i].min(c[i]), b[1][i].max(c[i])));
+                let uv = [(p.material.kind as f32 + 0.5) / 256.0, 0.5];
+                c.iter().copied().chain(n.map(|v| v / l)).chain(uv).for_each(|f| vertices.extend(f.to_le_bytes()));
+                vertices.extend([255; 4]);
+                vertices.extend([0; 12]);
+                count += 1;
+            }
+        }
+    }
+    let center = std::array::from_fn(|i| (b[0][i] + b[1][i]) / 2.0);
+    ModelData {
+        vertices,
+        indices: (0..count).collect(),
+        // Drawn from both sides, so a wall that faces the wrong way still shows.
+        levels: vec![Level { until: f32::MAX, parts: vec![Part { first_index: 0, index_count: count, look: Look::Plain(Some(PALETTE)), pass: Pass::Cutout, glow: false }] }],
+        textures: vec![TextureData { name: PALETTE, format: texture::Format::Rgba8, mips: vec![(256, 1, strip)] }],
+        texture_names: vec![],
+        center,
+        radius: (0..3).map(|i| (b[1][i] - center[i]).powi(2)).sum::<f32>().sqrt(),
+    }
 }
 
 /// Dictionaries the game keeps loaded at all times.

@@ -5,9 +5,10 @@
 //! Edits are ordinary files in one resource folder, so the app shows them as they happen when
 //! that folder is on top.
 
-use crate::editor::write_safely;
+use crate::editor::{hash, write_safely};
 use crate::gizmo::{from_degrees, to_degrees};
 use crate::glb;
+use crate::interior::{self, cross_check, dot, exits, facing, guess, join, middle, opening, radius, split, sub, Object};
 use crate::render::Camera;
 use crate::stream::Library;
 use crate::studio::Studio;
@@ -33,8 +34,6 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 const PICTURE: (u32, u32) = (960, 540);
 /// The entity's stand-in is in the parent map, not its own.
 const LOD_IN_PARENT_MAP: u32 = 1 << 3;
-/// The game keeps only a few objects in the outside "room" of an interior.
-const MAX_LIMBO: usize = 12;
 
 const GUIDE: &str = "Mapsmith reads a GTA V install and edits maps and interiors (MLOs) for FiveM. \
 Units are metres, Z is up, X is east and Y is north. Rotations are degrees about x, y, z, so [0,0,90] turns something a quarter turn to the left seen from above. A heading is the game's: 0 faces north, 90 west. \
@@ -160,8 +159,6 @@ struct Work {
     /// What files were before each change, newest last.
     done: Vec<(String, Vec<(PathBuf, Option<Vec<u8>>)>)>,
     maps: HashMap<u32, Arc<Ymap>>,
-    /// Which .ytyp each interior is in. Finding out means reading them all.
-    homes: Option<HashMap<u32, u32>>,
     solid: HashMap<u32, bool>,
 }
 
@@ -214,48 +211,10 @@ fn file_name(s: &str) -> Res<String> {
     Ok(s)
 }
 
-/// A name, or a hash written the way names we don't know are shown.
-fn hash(s: &str) -> u32 {
-    s.strip_prefix("hash_").filter(|h| h.len() == 8).and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or_else(|| name_hash(s))
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-fn middle(p: &[[f32; 3]]) -> [f32; 3] {
-    std::array::from_fn(|i| p.iter().map(|c| c[i]).sum::<f32>() / p.len().max(1) as f32)
-}
-
-/// Which way a portal faces. Sollumz draws its direction arrow this way, and it has to point
-/// out of the interior where the outside is one of its rooms.
-fn facing(c: &[[f32; 3]]) -> [f32; 3] {
-    cross(sub(c[1], c[0]), sub(c[2], c[0]))
-}
-
-/// Corners of an upright opening, from the middle of its lower edge.
-fn opening(at: [f32; 3], width: f32, height: f32, heading: f32) -> Vec<[f32; 3]> {
-    let (s, c) = heading.to_radians().sin_cos();
-    let side = |k: f32, up: f32| [at[0] + c * width / 2.0 * k, at[1] + s * width / 2.0 * k, at[2] + up];
-    vec![side(-1.0, 0.0), side(-1.0, height), side(1.0, height), side(1.0, 0.0)]
-}
-
-/// An interior's object, with the room or portal it belongs to.
-struct Object {
-    entity: Entity,
-    rooms: Vec<usize>,
-    portals: Vec<usize>,
-}
-
 impl Work {
     fn new(base: Library, game: &Path) -> Self {
         Work {
-            game: game.to_path_buf(), lib: Arc::new(base.clone()), base, resource: None, seen: Seen::new(), studio: None, done: vec![], maps: HashMap::new(), homes: None, solid: HashMap::new(),
+            game: game.to_path_buf(), lib: Arc::new(base.clone()), base, resource: None, seen: Seen::new(), studio: None, done: vec![], maps: HashMap::new(), solid: HashMap::new(),
         }
     }
 
@@ -343,7 +302,6 @@ impl Work {
         let folders: Vec<PathBuf> = self.resource.iter().cloned().collect();
         self.lib = Arc::new(self.base.with_layers(&folders));
         self.maps.clear();
-        self.homes = None;
         self.solid.clear();
         if let Some(s) = &mut self.studio {
             s.editor.scene.replace((*self.lib).clone(), Some(&changed));
@@ -396,16 +354,7 @@ impl Work {
 
     /// The manifest, if it needs writing for the game to load what's in the folder.
     fn manifest(&self, types: bool) -> Res<Files> {
-        let p = self.folder()?.join("fxmanifest.lua");
-        let old = fs::read_to_string(&p).ok();
-        if old.is_none() && self.folder()?.join("__resource.lua").exists() {
-            return Ok(vec![]);
-        }
-        let mut s = old.clone().unwrap_or_else(|| "fx_version 'cerulean'\ngame 'gta5'\n\nthis_is_a_map 'yes'\n".into());
-        if types && !s.contains("DLC_ITYP_REQUEST") {
-            s.push_str("\nfiles {\n    'stream/**/*.ytyp'\n}\ndata_file 'DLC_ITYP_REQUEST' 'stream/**/*.ytyp'\n");
-        }
-        Ok(if old.as_ref() == Some(&s) { vec![] } else { vec![(p, s.into_bytes())] })
+        Ok(interior::manifest(self.folder()?, types).into_iter().collect())
     }
 
     // ---- models
@@ -862,43 +811,19 @@ impl Work {
         Ok(b)
     }
 
-    /// How many portals of one of our own interiors lead outside.
-    fn exits(&self, h: u32) -> Option<u32> {
-        let r = self.resource.as_deref()?;
-        self.lib.dir.all(Kind::Ytyp).iter().filter(|a| self.lib.dir.loose_path(a).is_some_and(|p| p.starts_with(r))).find_map(|a| {
-            let m = self.lib.dir.load(a).and_then(|b| Resource::parse(&b)).and_then(|r| mlo::read_mlos(&r)).ok()?.into_iter().find(|m| m.name == h)?;
-            Some(exits(&m))
-        })
-    }
-
     // ---- interiors
 
     /// The file an interior is defined in, and its definition.
-    fn mlo(&mut self, name: &str) -> Res<(Asset, Resource, Mlo)> {
-        let h = hash(name);
-        if self.homes.is_none() {
-            let files = self.lib.dir.all(Kind::Ytyp);
-            let (next, out) = (AtomicUsize::new(0), Mutex::new(vec![]));
-            let lib = &self.lib;
-            std::thread::scope(|s| {
-                for _ in 0..crate::stream::threads() {
-                    s.spawn(|| {
-                        while let Some(a) = files.get(next.fetch_add(1, Relaxed)) {
-                            let found = lib.dir.load(a).and_then(|b| Resource::parse(&b)).and_then(|r| mlo::read_mlos(&r)).unwrap_or_default();
-                            out.lock().unwrap().extend(found.iter().map(|m| (a.order, m.name, a.name)));
-                        }
-                    });
-                }
-            });
-            let mut v = out.into_inner().unwrap();
-            v.sort();
-            self.homes = Some(v.into_iter().map(|(_, m, f)| (m, f)).collect());
+    fn mlo(&self, name: &str) -> Res<(Asset, Resource, Mlo)> {
+        self.lib.interior(hash(name)).map_err(|e| format!("{name}: {e}. Use search_models with interiors: true to find one."))
+    }
+
+    /// How many portals of an interior lead outside, if it's one of ours.
+    fn exits(&self, h: u32) -> Option<u32> {
+        if !self.mine(h) {
+            return None;
         }
-        let f = *self.homes.as_ref().unwrap().get(&h).ok_or_else(|| format!("There's no interior called {name}. Use search_models with interiors: true to find one."))?;
-        let a = self.lib.dir.find(Kind::Ytyp, f).ok_or("its file has gone")?.clone();
-        let r = self.lib.dir.load(&a).and_then(|b| Resource::parse(&b)).map_err(|e| e.to_string())?;
-        let m = mlo::read_mlos(&r).map_err(|e| e.to_string())?.into_iter().find(|m| m.name == h).ok_or("its file has changed")?;
-        Ok((a, r, m))
+        self.lib.interior(h).ok().map(|m| exits(&m.2))
     }
 
     fn read_mlo(&mut self, a: &Value) -> Res<Value> {
@@ -1022,12 +947,6 @@ impl Work {
         Ok(out)
     }
 
-    /// The room an object stands in: the smallest that holds it, or the outside.
-    fn guess(rooms: &[Room], at: [f32; 3]) -> usize {
-        let size = |r: &Room| (0..3).map(|i| r.bounds[1][i] - r.bounds[0][i]).product::<f32>();
-        (1..rooms.len()).filter(|i| (0..3).all(|k| at[k] >= rooms[*i].bounds[0][k] - 0.2 && at[k] <= rooms[*i].bounds[1][k] + 0.2)).min_by(|a, b| size(&rooms[*a]).total_cmp(&size(&rooms[*b]))).unwrap_or(0)
-    }
-
     fn object(&self, o: &Value, rooms: &[Room], portals: &[Portal]) -> Res<Object> {
         let entity = self.new_entity(o)?;
         if entity.is_mlo {
@@ -1038,7 +957,7 @@ impl Work {
             v => Some(v.as_u64().map(|i| i as usize).filter(|i| *i < portals.len()).ok_or("'portal' should be the number of a portal")?),
         };
         // A door belongs to its portal rather than to a room.
-        let room = if o["room"].is_null() { portal.is_none().then(|| Self::guess(rooms, entity.position)) } else { Some(Self::room(rooms, &o["room"])?) };
+        let room = if o["room"].is_null() { portal.is_none().then(|| guess(rooms, entity.position)) } else { Some(Self::room(rooms, &o["room"])?) };
         Ok(Object { entity, rooms: room.into_iter().collect(), portals: portal.into_iter().collect() })
     }
 
@@ -1083,7 +1002,7 @@ impl Work {
             return Err("An interior needs at least one room besides the outside. Give 'rooms'.".into());
         }
         m.lod_dist = number(a, "draw_distance")?.unwrap_or(200.0).clamp(20.0, 2000.0);
-        self.join(&mut m, objects);
+        join(&self.lib, &mut m, objects);
         let types = self.mlo_bytes(&source, &m)?;
 
         let map = file_name(a["map"].as_str().unwrap_or(&format!("{name}_map")))?;
@@ -1137,7 +1056,7 @@ impl Work {
                 let was = !o.rooms.is_empty();
                 o.rooms = o.rooms.iter().filter_map(|r| to[*r]).collect();
                 if was && o.rooms.is_empty() {
-                    o.rooms = vec![Self::guess(&rooms, o.entity.position)];
+                    o.rooms = vec![guess(&rooms, o.entity.position)];
                 }
             }
             m.rooms = rooms;
@@ -1153,7 +1072,7 @@ impl Work {
             for o in &mut objects {
                 o.portals.retain(|p| *p < m.portals.len());
                 if o.rooms.is_empty() && o.portals.is_empty() {
-                    o.rooms = vec![Self::guess(&m.rooms, o.entity.position)];
+                    o.rooms = vec![guess(&m.rooms, o.entity.position)];
                 }
             }
         }
@@ -1182,7 +1101,7 @@ impl Work {
         if let Some(d) = number(a, "draw_distance")? {
             m.lod_dist = d.clamp(20.0, 2000.0);
         }
-        self.join(&mut m, objects);
+        join(&self.lib, &mut m, objects);
         let label = self.lib.dir.label(file.name);
         let mut files = vec![(self.place(Kind::Ytyp, &label, "ytyp")?, self.mlo_bytes(&source, &m)?)];
         // Maps of ours that place it say how many ways out it has.
@@ -1202,36 +1121,6 @@ impl Work {
         Ok(json!({ "name": name, "file": path, "rooms": m.rooms.iter().map(|r| json!({ "name": r.name, "objects": r.objects.len() })).collect::<Vec<_>>(), "portals": m.portals.len(), "objects": m.entities.len(), "added_indexes": added, "check": notes }))
     }
 
-    /// Put objects back into an interior, and work out its size.
-    fn join(&self, m: &mut Mlo, objects: Vec<Object>) {
-        m.rooms.iter_mut().for_each(|r| r.objects.clear());
-        m.portals.iter_mut().for_each(|p| p.objects.clear());
-        let mut b = [[f32::MAX; 3], [f32::MIN; 3]];
-        let mut grow = |p: [f32; 3]| (0..3).for_each(|i| (b[0][i], b[1][i]) = (b[0][i].min(p[i]), b[1][i].max(p[i])));
-        m.rooms.iter().skip(1).flat_map(|r| r.bounds).for_each(&mut grow);
-        m.entities.clear();
-        for (i, mut o) in objects.into_iter().enumerate() {
-            o.rooms.iter().for_each(|r| m.rooms[*r].objects.push(i as u32));
-            o.portals.iter().for_each(|p| m.portals[*p].objects.push(i as u32));
-            // Anything tipped over needs a flag, or the game only turns it about the upright.
-            if o.entity.rotation[0].abs() > 1e-4 || o.entity.rotation[1].abs() > 1e-4 {
-                o.entity.flags |= 1;
-            }
-            let e = &o.entity;
-            if let Some(t) = self.lib.archetypes.get(&e.archetype) {
-                for k in 0..8 {
-                    let c: [f32; 3] = std::array::from_fn(|i| t.bounds[k >> i & 1][i] * if i == 2 { e.scale_z } else { e.scale_xy });
-                    let c = rotate(e.rotation, c);
-                    grow(std::array::from_fn(|i| c[i] + e.position[i]));
-                }
-            }
-            m.entities.push(o.entity);
-        }
-        if b[0][0] <= b[1][0] {
-            m.bounds = b;
-        }
-    }
-
     fn mlo_bytes(&self, source: &Resource, m: &Mlo) -> Res<Vec<u8>> {
         let b = mlo::write(source, m).and_then(|r| r.to_bytes()).map_err(|e| e.to_string())?;
         mlo::verify(&b, m).map_err(|e| e.to_string())?;
@@ -1240,24 +1129,7 @@ impl Work {
 
     /// Things worth fixing before trying it in the game.
     fn check(&mut self, m: &Mlo, name: &str) -> Vec<String> {
-        let mut out = vec![];
-        if m.rooms.first().is_some_and(|r| r.objects.len() > MAX_LIMBO) {
-            out.push(format!("The outside (limbo) has {} objects. The game expects at most about {MAX_LIMBO}, so move those that belong to a room into it.", m.rooms[0].objects.len()));
-        }
-        for (i, r) in m.rooms.iter().enumerate().skip(1) {
-            if !m.portals.iter().any(|p| p.from == i as u32 || p.to == i as u32) {
-                out.push(format!("Room {} has no portals, so it can't be seen from anywhere else.", r.name));
-            }
-        }
-        if !m.portals.iter().any(|p| p.to == 0 || p.from == 0) {
-            out.push("No portal leads outside.".into());
-        }
-        for (i, p) in m.portals.iter().enumerate().filter(|p| p.1.to == 0) {
-            let b = m.rooms[p.from as usize].bounds;
-            if p.corners.len() > 2 && dot(facing(&p.corners), sub(middle(&p.corners), middle(&b))) < 0.0 {
-                out.push(format!("Portal {i} to the outside faces inwards. List its corners the other way round."));
-            }
-        }
+        let mut out = cross_check(m);
         let models: HashSet<u32> = m.entities.iter().map(|e| e.archetype).collect();
         let missing: Vec<String> = models.iter().filter(|h| !self.lib.archetypes.contains_key(h)).map(|h| self.lib.dir.label(*h)).collect();
         if !missing.is_empty() {
@@ -1371,26 +1243,6 @@ fn put_back(p: &Path, b: &Option<Vec<u8>>) -> std::io::Result<()> {
     }
 }
 
-fn exits(m: &Mlo) -> u32 {
-    m.portals.iter().filter(|p| p.from == 0 || p.to == 0).count() as u32
-}
-fn radius(m: &Mlo) -> f32 {
-    let d = sub(m.bounds[1], m.bounds[0]);
-    dot(d, d).sqrt() / 2.0
-}
-
-/// Take an interior's objects out along with where they belong.
-fn split(m: &Mlo) -> Vec<Object> {
-    let mut v: Vec<Object> = m.entities.iter().map(|e| Object { entity: e.clone(), rooms: vec![], portals: vec![] }).collect();
-    for (i, r) in m.rooms.iter().enumerate() {
-        r.objects.iter().filter_map(|o| Some(*o as usize)).for_each(|o| if let Some(o) = v.get_mut(o) { o.rooms.push(i) });
-    }
-    for (i, p) in m.portals.iter().enumerate() {
-        p.objects.iter().for_each(|o| if let Some(o) = v.get_mut(*o as usize) { o.portals.push(i) });
-    }
-    v
-}
-
 fn base64(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
@@ -1475,14 +1327,6 @@ fn tools() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn openings_face_the_way_you_walk() {
-        for (heading, want) in [(0.0, [0.0, 1.0, 0.0]), (90.0, [-1.0, 0.0, 0.0]), (180.0, [0.0, -1.0, 0.0])] {
-            let n = facing(&opening([5.0, 6.0, 7.0], 1.0, 1.0, heading));
-            assert!((0..3).all(|i| (n[i] - want[i]).abs() < 1e-5), "{heading}: {n:?}");
-        }
-    }
 
     #[test]
     fn base64_matches_the_standard() {

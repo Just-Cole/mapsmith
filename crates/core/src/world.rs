@@ -28,6 +28,8 @@ pub struct Visible {
     pub distance: f32,
     /// Map and entity number, to find it again when clicked.
     pub source: (u32, u32),
+    /// Which object inside an interior, or NONE.
+    pub part: u32,
 }
 
 /// What choosing needs to know about an entity, kept small because there are so many.
@@ -47,7 +49,7 @@ struct Node {
     rotation: [f32; 4],
     scale: [f32; 2],
 }
-const NONE: u32 = u32::MAX;
+pub const NONE: u32 = u32::MAX;
 
 /// An object inside an interior, relative to it.
 struct Inside {
@@ -64,6 +66,8 @@ pub struct World {
     pub archetypes: HashMap<u32, Archetype>,
     /// Maps to keep loaded wherever the camera is.
     pub pinned: Vec<u32>,
+    /// The interiors themselves that the last `select` went into.
+    pub open: Vec<Visible>,
     loaded: HashMap<u32, Arc<Ymap>>,
     nodes: Vec<Node>,
     links: Vec<u32>,
@@ -138,15 +142,26 @@ impl World {
         self.kinds.push(archetype);
         self.kind_of.insert(archetype, k);
         self.interiors.push(None);
-        let inside = self.archetypes.get(&archetype).filter(|a| !a.mlo_entities.is_empty()).map(|a| a.mlo_entities.clone());
+        let inside = self.archetypes.get(&archetype).filter(|a| !a.mlo_entities.is_empty() || !a.rooms.is_empty()).map(|a| a.mlo_entities.clone());
         if let Some(list) = inside {
-            let v = list
-                .iter()
-                .map(|e| Inside { position: e.position, rotation: e.rotation, scale: [e.scale_xy, e.scale_z], reach: self.reach(e).0, kind: self.kind(e.archetype) })
-                .collect();
-            self.interiors[k as usize] = Some(Arc::new(v));
+            self.fill(k, &list);
         }
         k
+    }
+
+    fn fill(&mut self, k: u32, list: &[Entity]) {
+        let v = list
+            .iter()
+            .map(|e| Inside { position: e.position, rotation: e.rotation, scale: [e.scale_xy, e.scale_z], reach: self.reach(e).0, kind: self.kind(e.archetype) })
+            .collect();
+        self.interiors[k as usize] = Some(Arc::new(v));
+    }
+
+    /// Show an interior with these contents, whatever its file says.
+    pub fn set_interior(&mut self, archetype: u32, list: &[Entity]) {
+        let k = self.kind(archetype);
+        self.fill(k, list);
+        self.revision += 1;
     }
 
     /// The same, for something that may never have come up.
@@ -278,14 +293,15 @@ impl World {
         if self.stale {
             self.link();
         }
-        let mut out = Vec::with_capacity(4096);
-        let mut s = Select { w: self, eye, scale: lod_scale, ready, out: &mut out };
+        let (mut out, mut open) = (Vec::with_capacity(4096), vec![]);
+        let mut s = Select { w: self, eye, scale: lod_scale, ready, out: &mut out, open: &mut open };
         for &r in &s.w.roots {
             let n = &s.w.nodes[r as usize];
             if s.within(n, n.reach) {
                 s.visit(n, 0);
             }
         }
+        self.open = open;
         out
     }
 
@@ -305,6 +321,7 @@ struct Select<'a> {
     scale: f32,
     ready: &'a mut dyn FnMut(u32, f32) -> bool,
     out: &'a mut Vec<Visible>,
+    open: &'a mut Vec<Visible>,
 }
 
 impl<'a> Select<'a> {
@@ -337,12 +354,13 @@ impl<'a> Select<'a> {
         }
         let d = dist(n.position, self.eye);
         if let Some(inside) = &w.interiors[n.kind as usize] {
-            for c in inside.iter() {
+            self.open.push(Visible { kind: n.kind, position: n.position, rotation: n.rotation, scale: n.scale, distance: d, source: n.source, part: NONE });
+            for (part, c) in inside.iter().enumerate() {
                 let v = rotate(n.rotation, c.position);
                 let position = std::array::from_fn(|i| n.position[i] + v[i]);
                 let cd = dist(position, self.eye);
                 if cd <= c.reach * self.scale && (self.ready)(c.kind, cd) {
-                    self.out.push(Visible { kind: c.kind, position, rotation: quat_mul(n.rotation, c.rotation), scale: c.scale, distance: cd, source: n.source });
+                    self.out.push(Visible { kind: c.kind, position, rotation: quat_mul(n.rotation, c.rotation), scale: c.scale, distance: cd, source: n.source, part: part as u32 });
                 }
             }
             return true;
@@ -355,7 +373,7 @@ impl<'a> Select<'a> {
     }
 
     fn push(&mut self, n: &Node, distance: f32) {
-        self.out.push(Visible { kind: n.kind, position: n.position, rotation: n.rotation, scale: n.scale, distance, source: n.source });
+        self.out.push(Visible { kind: n.kind, position: n.position, rotation: n.rotation, scale: n.scale, distance, source: n.source, part: NONE });
     }
 }
 

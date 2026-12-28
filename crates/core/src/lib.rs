@@ -1,6 +1,7 @@
 //! Readers and writers for GTA V file formats. No graphics, no OS dependencies,
 //! so the same code runs in the desktop app, the command line and the browser.
 
+pub mod bounds;
 pub mod crypto;
 pub mod drawable;
 pub mod gamedir;

@@ -73,15 +73,15 @@ fn schema() -> &'static (Vec<Def>, Vec<Def>) {
 }
 
 /// Grows a system segment.
-struct Tail(Vec<u8>);
+pub(crate) struct Tail(pub Vec<u8>);
 impl Tail {
-    fn put(&mut self, b: &[u8]) -> u64 {
+    pub fn put(&mut self, b: &[u8]) -> u64 {
         self.0.resize(self.0.len().next_multiple_of(16), 0);
         let at = self.0.len();
         self.0.extend_from_slice(b);
         BASE + at as u64
     }
-    fn set(&mut self, addr: u64, b: &[u8]) {
+    pub fn set(&mut self, addr: u64, b: &[u8]) {
         let at = (addr - BASE) as usize;
         self.0[at..at + b.len()].copy_from_slice(b);
     }
@@ -92,7 +92,7 @@ impl Tail {
         row[count_at..count_at + 2].copy_from_slice(&((d.entries.len() / size) as u16).to_le_bytes());
         row
     }
-    fn finish(mut self, gfx: Vec<u8>, gfx_flags: u32) -> Result<Resource> {
+    pub fn finish(mut self, gfx: Vec<u8>, gfx_flags: u32) -> Result<Resource> {
         let (sys_flags, size) = one_page(self.0.len())?;
         self.0.resize(size, 0);
         // Tell the page table at the start that there's one page now.

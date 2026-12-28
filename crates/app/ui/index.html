@@ -23,15 +23,30 @@
 <main id="work" hidden>
   <aside id="left">
     <nav role="tablist" id="tabs">
-      <button role="tab" data-tab="models">Models</button><button role="tab" data-tab="maps">Maps</button><button role="tab" data-tab="top">On top</button><button role="tab" data-tab="report">Report</button>
+      <button role="tab" data-tab="inside" id="tab-inside" hidden>Inside</button><button role="tab" data-tab="models">Models</button><button role="tab" data-tab="maps">Maps</button><button role="tab" data-tab="top">On top</button><button role="tab" data-tab="report">Report</button>
     </nav>
+    <section data-panel="inside" hidden>
+      <div class="field"><b id="in-name"></b><button data-do="leave" title="Back to the map (Esc)">Go back out</button></div>
+      <div class="scroll">
+        <div class="head"><h2>Rooms</h2><button data-do="add_room" title="Round what's selected, or where you're standing">Add room</button></div>
+        <div id="rooms"></div>
+        <div class="head"><h2>Doorways</h2><button data-do="add_portal" title="Add a portal where you're looking">Add doorway</button></div>
+        <div id="portals"></div>
+        <div class="head"><h2>Collision</h2><button data-do="make_solid" id="make-solid">Make collision</button></div>
+        <p class="hint" id="solid-hint"></p>
+        <div id="in-check"></div>
+        <div class="head"><h2>Objects</h2></div>
+        <div class="field"><input id="q-inside" type="search" placeholder="Search in here" spellcheck="false" aria-label="Search this interior"></div>
+        <div id="in-list"></div>
+      </div>
+    </section>
     <section data-panel="models">
       <div class="field"><input id="q-models" type="search" placeholder="Search models, like prop_bench" spellcheck="false" aria-label="Search models"></div>
       <p class="hint" id="models-hint"></p>
       <div class="list" id="models"></div>
     </section>
     <section data-panel="maps" hidden>
-      <div class="field"><input id="new-name" placeholder="Name for a new map" spellcheck="false" aria-label="Name for a new map"><button id="new-map" class="primary">Add</button></div>
+      <div class="field"><input id="new-name" placeholder="New name" spellcheck="false" aria-label="Name for a new map or MLO"><button id="new-map">Add map</button><button id="new-mlo" class="primary">Add MLO</button></div>
       <div class="list" id="maps"></div>
       <div id="in-map" hidden>
         <div class="field"><input id="q-map" type="search" placeholder="Search this map" spellcheck="false" aria-label="Search this map"></div>
@@ -62,6 +77,8 @@
       <button data-do="duplicate" class="needs" title="Duplicate (Ctrl+D)">Duplicate</button>
       <button data-do="delete" class="needs" title="Delete (Del)">Delete</button>
       <button data-do="focus" class="needs" title="Look at it (F)">Focus</button>
+      <i></i>
+      <button data-do="solid_view" id="solid-view" title="Show what's solid instead (C)">Collision</button>
       <span></span>
       <input id="goto" placeholder="Go to x, y, z" spellcheck="false" aria-label="Go to a position">
     </div>

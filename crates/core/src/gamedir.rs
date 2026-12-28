@@ -18,6 +18,8 @@ pub enum Kind {
     Ytd,
     Ymap,
     Ytyp,
+    /// Collision.
+    Ybn,
     /// A list of which texture dictionaries share a parent.
     Parents,
 }
@@ -35,6 +37,7 @@ fn kind_of(path: &str) -> Option<(Kind, &str)> {
         "ytd" => Kind::Ytd,
         "ymap" => Kind::Ymap,
         "ytyp" => Kind::Ytyp,
+        "ybn" => Kind::Ybn,
         _ => return None,
     };
     Some((k, stem))
@@ -188,9 +191,6 @@ impl GameDir {
             }
             self.names.insert(name, stem);
             self.assets.insert((kind, name), asset);
-        } else if let Some(stem) = path.rsplit('/').next().and_then(|n| n.strip_suffix(".ybn")) {
-            // Interiors are named after their collision, which is often the only place that says so.
-            self.names.insert(name_hash(stem), stem.to_ascii_lowercase());
         }
     }
 

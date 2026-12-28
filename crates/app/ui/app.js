@@ -24,7 +24,7 @@ document.addEventListener('keydown', e => {
   }
   if (/^F\d+$/.test(e.key)) return e.preventDefault();
   if (typing || modalOpen) return;
-  const c = { delete: 'delete', escape: 'cancel', f: 'focus', g: 'ground', x: 'snap' }[k];
+  const c = { delete: 'delete', escape: 'cancel', f: 'focus', g: 'ground', x: 'snap', c: 'solid_view', enter: e.target.tagName === 'BUTTON' ? null : 'enter' }[k];
   if (c) act(c);
   const t = { 1: 'select', 2: 'move', 3: 'rotate' }[k];
   if (t) act('tool', { tool: t });
@@ -33,11 +33,15 @@ document.addEventListener('keydown', e => {
 function tabs() {
   document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-selected', b.dataset.tab === tab));
   document.querySelectorAll('[data-panel]').forEach(p => p.hidden = p.dataset.panel !== tab);
-  if (tab === 'models') search(); else if (tab === 'maps' && openMap !== null) searchMap();
+  if (tab === 'models') search(); else if (tab === 'maps' && openMap !== null) searchMap(); else if (tab === 'inside') searchInside();
 }
 let wait;
 const search = () => { clearTimeout(wait); wait = setTimeout(() => act('find', { in: 'models', text: $('q-models').value }), 120); };
 const searchMap = () => { clearTimeout(wait); wait = setTimeout(() => act('find', { in: 'map', map: openMap, text: $('q-map').value }), 120); };
+const searchInside = () => { clearTimeout(wait); wait = setTimeout(() => act('find', { in: 'inside', text: $('q-inside').value }), 120); };
+$('q-inside').oninput = searchInside;
+$('in-list').onclick = e => { const r = e.target.closest('[data-index]'); if (r) act('select', { index: +r.dataset.index, focus: !e.shiftKey, add: e.shiftKey }); };
+for (const id of ['rooms', 'portals']) $(id).onclick = e => { const r = e.target.closest('[data-piece]'); if (r) act('piece', { kind: r.dataset.piece, index: +r.dataset.n }); };
 $('q-models').oninput = search;
 $('q-map').oninput = searchMap;
 $('models').onclick = e => { const r = e.target.closest('[data-model]'); if (r) act('place', { model: +r.dataset.model }); };
@@ -50,6 +54,7 @@ $('maps').onclick = e => {
 };
 const addMap = () => { act('new_map', { name: $('new-name').value }); $('new-name').value = ''; };
 $('new-map').onclick = addMap;
+$('new-mlo').onclick = () => { act('new_mlo', { name: $('new-name').value }); };
 $('new-name').onkeydown = e => { if (e.key === 'Enter') addMap(); };
 $('goto').onkeydown = e => { if (e.key === 'Enter') { act('goto', { at: e.target.value }); e.target.blur(); } };
 $('layers').onclick = e => { const b = e.target.closest('[data-layer]'); if (b) act(b.dataset.what, { index: +b.dataset.layer }); };
@@ -121,6 +126,7 @@ function drawMap(m) {
   if (m.note.id !== noteSeen) {
     noteSeen = m.note.id; clearTimeout(noteTimer); note(m.note.text, m.note.bad);
     noteTimer = setTimeout(() => { noteTimer = 0; draw(); }, m.note.bad ? 9000 : 5000);
+    if (m.inside) searchInside();
     if (openMap !== null) searchMap();
   } else if (!noteTimer) note(m.placing ? `Click where ${m.placing} should go. Esc to cancel.` : 'Click to select. Drag with the right button to look, WASD to fly, Shift for faster.', false);
   if (m.placing) note(`Click where ${m.placing} should go. Esc to cancel.`, false);
@@ -128,7 +134,7 @@ function drawMap(m) {
   $('stats').textContent = `${s.waiting ? `Loading ${s.waiting}   ` : ''}${m.eye.map(v => v.toFixed(1)).join(', ')}   ${s.objects.toLocaleString()} objects   ${(s.triangles / 1e6).toFixed(1)}M triangles   ${S.fps || 0} fps`;
   document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === m.tool));
   $('snap').setAttribute('aria-pressed', m.snap);
-  document.querySelectorAll('.needs').forEach(b => b.disabled = !m.selected);
+  document.querySelectorAll('.needs').forEach(b => b.disabled = !m.selected && !(m.inside && m.inside.piece));
 
   const f = m.found;
   if (f && f.in === 'models') {
@@ -150,40 +156,105 @@ function drawMap(m) {
   put($('report'), (m.searching ? `<p>Searching every texture file for missing ones, ${Math.round(m.searching[0] / m.searching[1] * 100)}%</p>` : '') + (m.missingCount ? `<h2>${m.missingCount} missing textures nearby</h2>` + m.missing.map(([t, by]) => `<div>${esc(t)} <small>in ${esc(by)}</small></div>`).join('') : '<p>No missing textures so far.</p>')
     + (m.problems.length ? '<h2>Files that didn\'t open</h2>' + m.problems.map(p => `<div>${esc(p)}</div>`).join('') : '')
     + `<h2>Graphics</h2><div>${esc(S.graphics || '')}, using ${s.memory} MB<br>${s.draws.toLocaleString()} draws a frame</div>`);
-  inspector(m.selected);
+  $('solid-view').setAttribute('aria-pressed', m.solidView);
+  insidePanel(m);
+  inspector(m);
 }
 
 let shown;
-function inspector(s) {
-  const key = s && `${s.map}/${s.index}/${s.name}`, el = $('inspector');
+const three = (field, names, attr = 'data-field') => names.map((n, i) => `<label><span>${n}</span><input ${attr}="${field}" data-part="${i}" spellcheck="false" aria-label="${field} ${n}"></label>`).join('');
+const one = (field, unit, attr = 'data-piece-field') => `<div class="nums"><label>${unit ? `<span>${unit}</span>` : ''}<input ${attr}="${field}" data-part="0" spellcheck="false" aria-label="${field}"></label></div>`;
+const roomPick = (inn, id, attrs) => `<div class="one"><select id="${id}" ${attrs || ''} aria-label="Room">${inn.rooms.map((r, i) => `<option value="${i}">${esc(r.name)}${i ? '' : ' (outside)'}</option>`).join('')}</select></div>`;
+
+function inspector(m) {
+  const s = m.selected, inn = m.inside, piece = !s && inn && inn.piece, el = $('inspector');
+  const names = inn ? inn.rooms.map(r => r.name).join() + inn.portals.length : '';
+  const key = piece ? `${piece}/${names}/${inn.portals[piece[1]] && inn.portals[piece[1]].upright}` : s ? `${s.map}/${s.index}/${s.name}/${s.count}/${names}` : inn ? 'inside' : '';
   if (key !== shown) {
     shown = key;
-    if (!s) { el.innerHTML = '<p class="empty">Nothing selected. Click something in the map, or add a model from the list on the left.</p>'; return; }
-    const three = (field, names) => names.map((n, i) => `<label><span>${n}</span><input data-field="${field}" data-part="${i}" spellcheck="false" aria-label="${field} ${n}"></label>`).join('');
-    el.innerHTML = `<div class="name">${esc(s.name)}</div><div class="sub">${s.kind} in ${esc(s.mapName)}</div>
+    if (piece) el.innerHTML = pieceForm(inn, piece);
+    else if (!s) el.innerHTML = inn
+      ? '<p class="empty">Click something in the interior, pick a room or doorway on the left, or add a model from Models.</p><p class="empty">Everything here is measured from the interior\'s own middle, wherever it stands in the world.</p>'
+      : '<p class="empty">Nothing selected. Click something in the map, or add a model from the list on the left.</p><p class="empty">Shift+click adds to the selection, and Shift+drag selects everything in a box.</p>';
+    else if (s.count > 1) el.innerHTML = `<div class="name">${s.count} selected</div><div class="sub">Move, turn, copy, drop or delete them together. They turn about the last one you picked, ${esc(s.name)}.</div>${
+      inn ? `<h2>Room</h2>${roomPick(inn, 'belong')}` : ''}`;
+    else {
+      el.innerHTML = `<div class="name">${esc(s.name)}</div><div class="sub">${s.kind} in ${esc(s.mapName)}</div>${
+        s.mlo ? '<div class="acts"><button data-do="enter" class="primary">Edit inside</button></div>' : ''}
       <h2>Position</h2><div class="nums">${three('position', ['X', 'Y', 'Z'])}</div>
       <h2>Rotation</h2><div class="nums">${three('rotation', ['X', 'Y', 'Z'])}</div>
       <h2>Scale</h2><div class="nums"><label><span>XY</span><input data-field="scale" data-part="0" aria-label="scale across"></label><label><span>Z</span><input data-field="scale" data-part="2" aria-label="scale up"></label></div>
+      ${inn ? `<h2>Room</h2>${roomPick(inn, 'belong')}${inn.portals.length ? `<h2>Door for</h2><div class="one"><select id="door" aria-label="Doorway it closes"><option value="">Not a door</option>${inn.portals.map((p, i) => `<option value="${i}">${esc(way(inn, p))}</option>`).join('')}</select></div>` : ''}` : ''}
       <h2>Draw distance</h2><div class="nums"><label><span>m</span><input data-field="lod" data-part="0" aria-label="draw distance"></label></div>
-      <h2>Model</h2><div class="one"><input id="swap" spellcheck="false" aria-label="Model name"><button id="swap-go">Swap</button></div>
-      <div class="facts">${s.textures ? `Textures: ${esc(s.textures)}` : ''}${s.rooms && s.rooms.length ? `<br>Rooms: ${s.rooms.map(esc).join(', ')}` : ''}</div>`;
-    $('swap').value = s.name;
-    $('swap-go').onclick = () => act('swap', { name: $('swap').value });
+      ${s.mlo ? '' : '<h2>Model</h2><div class="one"><input id="swap" spellcheck="false" aria-label="Model name"><button id="swap-go">Swap</button></div>'}
+      <div class="facts">${s.textures && !s.mlo ? `Textures: ${esc(s.textures)}` : ''}${s.rooms && s.rooms.length ? `Rooms: ${s.rooms.map(esc).join(', ')}` : ''}</div>`;
+      if (!s.mlo) { $('swap').value = s.name; $('swap-go').onclick = () => act('swap', { name: $('swap').value }); }
+    }
+    if ($('belong')) $('belong').onchange = e => act('belong', { room: +e.target.value });
+    if ($('door')) $('door').onchange = e => act('belong', e.target.value === '' ? {} : { portal: +e.target.value });
+    el.querySelectorAll('select[data-piece-field]').forEach(x => x.onchange = () => act('set_piece', { field: x.dataset.pieceField, value: +x.value }));
+    el.querySelectorAll('button[data-piece-field]').forEach(x => x.onclick = () => act('set_piece', { field: x.dataset.pieceField }));
   }
-  if (!s) return;
-  const v = { position: s.position, rotation: s.rotation, scale: [s.scale[0], 0, s.scale[1]], lod: [s.lod] };
-  el.querySelectorAll('[data-field]').forEach(i => { if (document.activeElement !== i) i.value = num(v[i.dataset.field][+i.dataset.part]); });
+  const fill = (x, v) => { if (document.activeElement !== x) x.value = typeof v === 'number' ? num(v) : v; };
+  if (piece) {
+    const p = inn[piece[0] + 's'][piece[1]];
+    el.querySelectorAll('input[data-piece-field],select[data-piece-field]').forEach(x => { const v = p[x.dataset.pieceField]; fill(x, x.tagName === 'SELECT' ? String(v) : Array.isArray(v) ? v[+x.dataset.part] : v); });
+  } else if (s) {
+    const v = { position: s.position, rotation: s.rotation, scale: [s.scale[0], 0, s.scale[1]], lod: [s.lod] };
+    el.querySelectorAll('[data-field]').forEach(x => fill(x, v[x.dataset.field][+x.dataset.part]));
+    if ($('belong')) fill($('belong'), s.room === null ? '' : String(s.room));
+    if ($('door')) fill($('door'), s.portal === null ? '' : String(s.portal));
+  }
+}
+const way = (inn, p) => `${inn.rooms[p.from] ? inn.rooms[p.from].name : '?'} to ${p.to === 0 ? 'outside' : inn.rooms[p.to] ? inn.rooms[p.to].name : '?'}`;
+function pieceForm(inn, [kind, i]) {
+  if (kind === 'room' && i === 0) return '<div class="name">limbo</div><div class="sub">Stands for the outside. Walls and roofs seen from the street belong here, but no more than about 12 things.</div>';
+  if (kind === 'room') return `<div class="name">Room</div><div class="sub">Drag its handles to move it, or type the corners.</div>
+    <h2>Name</h2>${one('name')}<h2>Lowest corner</h2><div class="nums">${three('min', ['X', 'Y', 'Z'], 'data-piece-field')}</div>
+    <h2>Highest corner</h2><div class="nums">${three('max', ['X', 'Y', 'Z'], 'data-piece-field')}</div>
+    <h2>Lighting (timecycle)</h2>${one('timecycle')}<h2>Flags</h2>${one('flags')}
+    <div class="acts"><button data-piece-field="fit">Fit to objects</button><button data-do="delete">Delete room</button></div>`;
+  const p = inn.portals[i];
+  return `<div class="name">Doorway</div><div class="sub">${p.to === 0 ? 'Leads outside. Its line has to point out of the building.' : 'Joins two rooms. Without one, nobody can see from one into the other.'}</div>
+    <h2>From</h2>${roomPick(inn, 'p-from', 'data-piece-field="from"')}<h2>To</h2>${roomPick(inn, 'p-to', 'data-piece-field="to"')}
+    ${p.upright ? `<h2>Middle of its lower edge</h2><div class="nums">${three('position', ['X', 'Y', 'Z'], 'data-piece-field')}</div>
+    <h2>Width and height</h2><div class="nums"><label><span>W</span><input data-piece-field="width" aria-label="width"></label><label><span>H</span><input data-piece-field="height" aria-label="height"></label></div>
+    <h2>Faces</h2>${one('heading', '°')}` : '<p class="empty">This one is tilted, so move it with its handles.</p>'}
+    <h2>Flags</h2>${one('flags')}
+    <div class="acts"><button data-piece-field="flip">Flip</button><button data-do="delete">Delete doorway</button></div>`;
 }
 $('inspector').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { if (e.target.id === 'swap') $('swap-go').click(); e.target.blur(); }
+  if (e.key === 'Enter' && e.target.tagName === 'INPUT') { if (e.target.id === 'swap') $('swap-go').click(); e.target.blur(); }
   if (e.key === 'Escape') { e.target.dataset.cancel = '1'; e.target.blur(); }
 });
-$('inspector').addEventListener('focusin', e => { if (e.target.dataset.field) { e.target._was = e.target.value; e.target.select(); } });
+const typed = i => i.tagName === 'INPUT' && (i.dataset.field || i.dataset.pieceField);
+$('inspector').addEventListener('focusin', e => { if (typed(e.target)) { e.target._was = e.target.value; e.target.select(); } });
 $('inspector').addEventListener('focusout', e => {
-  const i = e.target; if (!i.dataset.field) return;
+  const i = e.target; if (!typed(i)) return;
   if (i.dataset.cancel) { delete i.dataset.cancel; return draw(); }
-  if (i.value !== i._was) act('set', { field: i.dataset.field, part: +i.dataset.part, value: i.value.trim() === '' ? null : Number(i.value) });
+  if (i.value === i._was) return;
+  const words = ['name', 'timecycle'].includes(i.dataset.pieceField), v = words ? i.value : i.value.trim() === '' ? null : Number(i.value);
+  act(i.dataset.field ? 'set' : 'set_piece', { field: i.dataset.field || i.dataset.pieceField, part: +(i.dataset.part || 0), value: v });
 });
+
+let wasIn = false, hadIn = -1;
+function insidePanel(m) {
+  const n = m.inside;
+  $('tab-inside').hidden = !n;
+  // Going in or out is when the lists on the left change what they're for.
+  if (!!n !== wasIn) { wasIn = !!n; $('q-inside').value = ''; tab = n ? 'inside' : tab === 'inside' ? 'maps' : tab; tabs(); }
+  if (!n) return;
+  if (n.objects !== hadIn) { hadIn = n.objects; if (tab === 'inside') searchInside(); }
+  $('in-name').textContent = n.name;
+  const on = (k, i) => n.piece && n.piece[0] === k && n.piece[1] === i ? ' on' : '';
+  put($('rooms'), n.rooms.map((r, i) => `<button class="row${on('room', i)}" data-piece="room" data-n="${i}"><span>${esc(r.name)}</span><small>${i ? '' : 'outside, '}${r.objects}</small></button>`).join(''));
+  put($('portals'), n.portals.map((p, i) => `<button class="row${on('portal', i)}" data-piece="portal" data-n="${i}"><span>${esc(way(n, p))}</span><small>${p.objects ? p.objects + (p.objects > 1 ? ' doors' : ' door') : ''}</small></button>`).join('') || '<p class="empty">None yet.</p>');
+  $('make-solid').disabled = n.making; $('make-solid').textContent = n.making ? 'Working' : n.solid ? 'Make it again' : 'Make collision';
+  $('solid-hint').textContent = n.solid ? 'It has a collision file. Making it again replaces that with one traced from what\'s in here.' : 'Makes walls and floors solid, following the shape of whatever in here isn\'t solid already.';
+  put($('in-check'), n.check.map(c => `<div>${esc(c)}</div>`).join(''));
+  const f = m.found, sel = m.selected;
+  if (f && f.in === 'inside') put($('in-list'), f.list.map(x => `<button class="row${sel && sel.index === x.index ? ' on' : ''}" data-index="${x.index}"><span>${esc(x.name)}</span><small>${x.index}</small></button>`).join('') || '<p class="empty">Nothing in here yet. Add models from Models.</p>');
+}
 
 function modal(c) {
   modalOpen = !!c; $('modal').hidden = !c;

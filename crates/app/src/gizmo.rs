@@ -65,12 +65,12 @@ pub fn line(out: &mut Vec<Dot>, a: V3, b: V3, width: f32, color: [u8; 4]) {
     out.extend([0, 1, 2, 2, 1, 3].map(|i| Dot { at: q[i], color }));
 }
 
-pub fn draw_box(out: &mut Vec<Dot>, at: V3, rot: Q, bounds: [V3; 2], scale: V3) {
+pub fn draw_box(out: &mut Vec<Dot>, at: V3, rot: Q, bounds: [V3; 2], scale: V3, color: [u8; 4]) {
     let corner = |i: usize| add(at, rotate(rot, std::array::from_fn(|k| bounds[i >> k & 1][k] * scale[k])));
     for i in 0..8 {
         for k in 0..3 {
             if i >> k & 1 == 0 {
-                line(out, corner(i), corner(i | 1 << k), 0.0011, [255, 176, 46, 235]);
+                line(out, corner(i), corner(i | 1 << k), 0.0011, color);
             }
         }
     }

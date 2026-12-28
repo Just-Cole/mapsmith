@@ -44,20 +44,22 @@ impl Studio {
     /// Draw until everything in view has loaded, or time runs out. Gives the last frame's
     /// CPU work, and whether it got everything.
     pub fn settle(&mut self, seconds: u64) -> (Duration, bool) {
+        let aspect = self.aspect();
         let ed = &mut self.editor;
         let begun = Instant::now();
         let mut quiet = 0;
         loop {
             let late = begun.elapsed().as_secs() >= seconds;
             // Software drawing is slow enough to hold up loading, so load first.
+            ed.tick();
             ed.scene.pump(&ed.cam);
-            if ed.scene.waiting > 0 && !late {
+            if (ed.scene.waiting > 0 || ed.busy()) && !late {
                 quiet = 0;
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
             let t = Instant::now();
-            let overlay = ed.overlay();
+            let overlay = ed.overlay(aspect);
             ed.stats = ed.scene.draw(&mut self.renderer, &self.view, self.size, &ed.cam, &overlay);
             let cost = t.elapsed();
             self.renderer.kit.gpu.device.poll(wgpu::Maintain::Wait);

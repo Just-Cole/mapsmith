@@ -4,6 +4,7 @@
 mod editor;
 mod gizmo;
 mod glb;
+mod interior;
 mod keys;
 mod mcp;
 mod render;
@@ -181,11 +182,16 @@ fn shot(folder: &Path, o: &Options, out: &Path) -> Result<(), String> {
             let ed = &mut st.editor;
             let at = |k: &str| -> [f32; 2] { std::array::from_fn(|i| m[k][i].as_f64().unwrap_or(0.5) as f32) };
             match m["do"].as_str().unwrap_or("") {
+                "box" => {
+                    ed.frame(at("from")[0], at("from")[1]);
+                    ed.moved(at("to")[0], at("to")[1], aspect);
+                    ed.framed(aspect);
+                }
                 "save_to" => ed.save_to = m["path"].as_str().map(PathBuf::from),
-                "click" => ed.click(at("at")[0], at("at")[1], aspect),
+                "click" => ed.click(at("at")[0], at("at")[1], aspect, m["add"] == true),
                 // Pull a handle from one point to another, given as offsets from the object.
                 "drag" => {
-                    let p: Vec<f32> = ed.state()["selected"]["position"].as_array().ok_or("nothing selected to drag")?.iter().map(|v| v.as_f64().unwrap() as f32).collect();
+                    let p = ed.pivot().ok_or("nothing selected to drag")?.0;
                     let off = |k: &str| editor::on_screen(&ed.cam, std::array::from_fn(|i| p[i] + m[k][i].as_f64().unwrap_or(0.0) as f32), aspect);
                     let (a, b) = (off("from"), off("to"));
                     if !ed.press(a.0, a.1, aspect) {
@@ -272,6 +278,8 @@ struct App {
     pressed: Option<(f32, f32)>,
     grabbed: bool,
     looking: bool,
+    /// Dragging out a box to select with.
+    framing: bool,
     last: Instant,
     told: Instant,
     frames: u32,
@@ -287,7 +295,7 @@ impl App {
             #[cfg(windows)]
             shell: None,
             view: None, editor: None, folder: String::new(), base: None, layers: vec![], watch: Default::default(), layering: false, loading: None, error: None, update: None, updating: false, asking: None, speed: 40.0,
-            keys: HashSet::new(), pointer: (0.0, 0.0), pressed: None, grabbed: false, looking: false, last: Instant::now(), told: Instant::now(), frames: 0, fps: 0, fatal: None,
+            keys: HashSet::new(), pointer: (0.0, 0.0), pressed: None, grabbed: false, looking: false, framing: false, last: Instant::now(), told: Instant::now(), frames: 0, fps: 0, fatal: None,
         };
         let tx = app.tx.clone();
         app.watch.start(move |changed| tx.send(Progress::Touched(changed)).is_ok());
@@ -367,6 +375,7 @@ impl App {
                     self.layering = false;
                     if let Some(e) = &mut self.editor {
                         e.scene.replace(*lib, Some(&changed));
+                        e.reapply();
                         if let Some(i) = look {
                             e.goto_layer(i);
                         }
@@ -602,7 +611,8 @@ impl App {
         let size = (v.config.width, v.config.height);
         match &mut self.editor {
             Some(e) => {
-                let overlay = e.overlay();
+                e.tick();
+                let overlay = e.overlay(size.0 as f32 / size.1 as f32);
                 e.stats = e.scene.draw(&mut v.renderer, &view, size, &e.cam, &overlay);
             }
             None => drop(v.renderer.draw(&view, size, &Camera { eye: [0.0; 3], yaw: 0.0, pitch: 0.0, near: Camera::NEAR }, &[], &[], &[], 0.0)),
@@ -654,6 +664,8 @@ impl App {
             (false, KeyCode::KeyF) => "focus",
             (false, KeyCode::KeyG) => "ground",
             (false, KeyCode::KeyX) => "snap",
+            (false, KeyCode::KeyC) => "solid_view",
+            (false, KeyCode::Enter) => "enter",
             (false, KeyCode::Digit1) => return self.run(el, &json!({ "do": "tool", "tool": "select" })),
             (false, KeyCode::Digit2) => return self.run(el, &json!({ "do": "tool", "tool": "move" })),
             (false, KeyCode::Digit3) => return self.run(el, &json!({ "do": "tool", "tool": "rotate" })),
@@ -725,16 +737,27 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.keys.clear();
                 self.looking = false;
+                if std::mem::take(&mut self.framing) {
+                    if let Some(e) = &mut self.editor {
+                        e.framed(1.0);
+                    }
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let now = (position.x as f32, position.y as f32);
+                let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
                 let (dx, dy) = (now.0 - self.pointer.0, now.1 - self.pointer.1);
                 self.pointer = now;
                 // A left drag that missed the handles looks around too.
                 if let Some(p) = self.pressed.filter(|_| !self.grabbed) {
                     if (now.0 - p.0).hypot(now.1 - p.1) > 5.0 {
                         self.pressed = None;
-                        self.looking = true;
+                        // With Shift, a drag draws a box round things to select.
+                        self.framing = shift;
+                        self.looking = !shift;
+                        if let (true, Some(e), Some(v)) = (shift, &mut self.editor, &self.view) {
+                            e.frame(p.0 / v.config.width.max(1) as f32, p.1 / v.config.height.max(1) as f32);
+                        }
                     }
                 }
                 let (x, y, aspect) = self.spot();
@@ -749,6 +772,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let (x, y, aspect) = self.spot();
                 let down = state == ElementState::Pressed;
+                let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
                 #[cfg(windows)]
                 if let (true, Some(s), Some(v)) = (down, &self.shell, &self.view) {
                     s.focus(&v.window);
@@ -762,10 +786,12 @@ impl ApplicationHandler for App {
                     (MouseButton::Left, false) => {
                         if self.grabbed {
                             e.release();
+                        } else if self.framing {
+                            e.framed(aspect);
                         } else if self.pressed.is_some() {
-                            e.click(x, y, aspect);
+                            e.click(x, y, aspect, shift);
                         }
-                        (self.pressed, self.grabbed, self.looking) = (None, false, false);
+                        (self.pressed, self.grabbed, self.looking, self.framing) = (None, false, false, false);
                     }
                     (MouseButton::Right, d) => self.looking = d,
                     _ => {}
