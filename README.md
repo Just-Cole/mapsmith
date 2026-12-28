@@ -1,7 +1,19 @@
 # Mapsmith
 
-A GTA V and FiveM map viewer and editor, written in Rust. Early days: it reads and
-shows files, and can move things in a map from the command line.
+A replacement for CodeWalker, written in Rust: fly around the whole GTA V map, open any
+file in the game, and edit maps for FiveM and single player.
+
+It isn't there yet. So far it reads the files a map is made of. The browser viewer in
+`ui` is for checking those readers, not the final app.
+
+## Roadmap
+
+1. Read the base game's archives, using keys found in your own copy of the game.
+2. Index the whole game folder, with DLC and updates overriding older files.
+3. Desktop app with its own GPU renderer: load what's near the camera, swap detail
+   levels with distance, and fly across the full map.
+4. Select, move, add and delete entities, with undo and projects.
+5. Collision, interiors, paths, navigation meshes and the archive explorer.
 
 ## What works
 
