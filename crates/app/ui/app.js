@@ -19,7 +19,7 @@ document.addEventListener('keydown', e => {
   const typing = e.target.tagName === 'INPUT', k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey) {
     const c = { s: 'save', o: 'open', d: 'duplicate' }[k] || (!typing && { z: e.shiftKey ? 'redo' : 'undo', y: 'redo' }[k]);
-    if (c) { e.preventDefault(); act(c); } else if ('rfgpu'.includes(k)) e.preventDefault();
+    if (c) { e.preventDefault(); act(c); } else if ('rfgpu'.includes(k) || (k === 'a' && !typing)) e.preventDefault();
     return;
   }
   if (/^F\d+$/.test(e.key)) return e.preventDefault();
@@ -130,7 +130,7 @@ function drawMap(m) {
   inspector(m.selected);
 }
 
-let shown = null;
+let shown;
 function inspector(s) {
   const key = s && `${s.map}/${s.index}/${s.name}`, el = $('inspector');
   if (key !== shown) {

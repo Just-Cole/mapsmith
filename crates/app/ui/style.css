@@ -47,9 +47,10 @@ aside section{flex:1;min-height:0;display:flex;flex-direction:column}
 #center{flex:1;display:flex;flex-direction:column}
 #tools{display:flex;align-items:center;gap:2px;height:36px;padding:0 6px;background:var(--bg);border-bottom:1px solid var(--line);flex:none}
 #tools i{width:1px;height:18px;background:var(--line);margin:0 6px}
+#tools button{flex:none}
 #tools span{flex:1}
 #tools [aria-pressed=true]{background:var(--on);color:#fff}
-#goto{width:150px}
+#goto{width:150px;flex:0 1 150px;min-width:90px}
 #view{flex:1;background:#6b8fb5}
 
 #inspector{padding-bottom:14px}
@@ -79,3 +80,5 @@ footer.bad{background:#a1260d}
 #modal>div{background:var(--side);border:1px solid var(--line);border-radius:6px;padding:20px;width:min(420px,90vw)}
 #modal p{margin:0 0 18px;font-size:14px}
 #modal-buttons{display:flex;gap:8px;justify-content:flex-end}
+@media(max-width:1250px){#left{width:230px}#right{width:236px}#tools button{padding:0 7px}#tools i{margin:0 2px}}
+@media(max-width:1080px){#left{width:200px}#right{width:220px}#goto{display:none}.nums{gap:4px}.nums input{padding:0 4px}}

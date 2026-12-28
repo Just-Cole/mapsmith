@@ -36,10 +36,12 @@ $p.Refresh(); "main window: $($p.MainWindowHandle) '$($p.MainWindowTitle)'"
 [U]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
 Start-Sleep 25; Shot 'loaded'
 Click 510 420; Shot 'clicked'
+Drag 590 382 660 382; Shot 'dragged-arrow'
+[Windows.Forms.SendKeys]::SendWait('^z'); Start-Sleep 1; Shot 'undone'
 [Windows.Forms.SendKeys]::SendWait('f'); Start-Sleep 3; Shot 'focus-key'
 Drag 510 300 640 300 8 16; Shot 'looked'
 [Windows.Forms.SendKeys]::SendWait('^d'); Start-Sleep 2; Shot 'duplicated'
-Click 960 128; [Windows.Forms.SendKeys]::SendWait('^a-20{ENTER}'); Start-Sleep 2; Shot 'typed-x'
+Click 855 147; [Windows.Forms.SendKeys]::SendWait('^a-20{ENTER}'); Start-Sleep 2; Shot 'typed-x'
 Click 145 54; Shot 'maps-tab'
 Click 1000 18; Start-Sleep 1; Shot 'close-asks'
 Stop-Process $p

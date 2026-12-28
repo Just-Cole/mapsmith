@@ -3,18 +3,19 @@
 A replacement for CodeWalker, written in Rust: fly around the whole GTA V map, open any
 file in the game, and edit maps for FiveM and single player.
 
-It isn't there yet. The desktop app flies around maps with streaming and detail levels.
-It has been tried on FiveM style folders of loose files. Opening the base game's encrypted
-archives is written and passes tests with made-up keys, but hasn't met a real game yet.
-The browser viewer in `ui` is only for checking single files.
+It's early. It opens a real GTA V Legacy install, streams the map with detail levels, and can
+select, move, turn, place, swap and delete objects, with undo.
+
+**Keep a copy of anything you care about.** Saved maps are read back and checked before they
+replace anything, and the first original is kept as `.bak`, but few people have used them in
+the game yet.
 
 ## Roadmap
 
-1. Prove it on the full Legacy map, and fix what that turns up.
-2. Shared parent textures, terrain blending, water and the finer points of DLC loading.
-3. The app's interface: panels, search and file explorer.
-4. Select, move, add and delete entities, with undo and projects.
-5. Collision, interiors, paths, navigation meshes and the archive explorer.
+1. Prove it on more PCs, and fix what that turns up.
+2. Normal maps, tree tints, better water, and the finer points of DLC loading.
+3. Interiors: edit what's inside an MLO, its rooms and portals.
+4. Collision, paths, navigation meshes and the archive explorer.
 
 ## What works
 
@@ -22,12 +23,12 @@ The browser viewer in `ui` is only for checking single files.
 |---|---|---|
 | `.ydr`, `.ydd`, `.yft` models | meshes, materials, embedded textures | no |
 | `.ytd` textures | DXT1/3/5, BC4/5/7, uncompressed | export to `.dds` |
-| `.ymap` placements | every field, using the schema inside the file | move, turn and scale entities |
+| `.ymap` placements | every field, using the schema inside the file | add, delete and change entities, or make a new map |
 | `.ytyp` types | every field, including MLO rooms and entities | no |
 | `.rpf` archives | encrypted (untested on a real game) and not, nested | yes, unencrypted |
 
 Not yet: `.ybn` collision,
-GTA V Enhanced files (this targets Legacy), skeletons and adding or deleting entities.
+GTA V Enhanced files (this targets Legacy), and skeletons.
 
 ## Get it
 
@@ -42,8 +43,19 @@ Windows may warn that the publisher is unknown, because the program isn't signed
 Mapsmith looks for a new version when it starts and asks before updating. Start it with
 `--no-update` to skip that.
 
-Choose a folder when it opens. Drag to look, WASD to fly, Q and E for down and up,
-Shift for faster, scroll to change speed.
+### Using it
+
+| | |
+|---|---|
+| Look, fly | drag with the right button; W A S D, Q and E for down and up, Shift for faster, scroll for speed |
+| Select | click an object |
+| Move, rotate | 2 or 3, then drag the handles. X steps by 0.25 m and 15° |
+| Add | pick a model on the left, then click the map |
+| Drop, focus, duplicate, delete | G, F, Ctrl+D, Del |
+| Undo, redo, save | Ctrl+Z, Ctrl+Y, Ctrl+S |
+
+Maps that are loose files are saved where they are. New maps, and changed copies of the game's
+own, go to a FiveM resource folder you choose. The game's folder is never written to.
 
 ### Archive keys
 
@@ -68,14 +80,16 @@ together. Files stay in your browser.
 ## Layout
 
 - `crates/core`: file formats. No graphics or OS code.
-- `crates/app`: the desktop app, drawing with wgpu.
+- `crates/app`: the desktop app. The map is drawn with wgpu; the interface around it is the
+  page in `crates/app/ui`.
 - `crates/cli`: the command line tool.
 - `crates/web`: the core compiled for the browser.
 - `ui`: the viewer page, in plain HTML, CSS and JavaScript.
 
 `cargo test` needs no game files. To run the readers over your own:
 `MAPSMITH_SAMPLES=path/to/stream cargo test`. To test streaming without the game, build a
-pretend city from any folder of models: `cargo run --example test_city MODELS OUT`.
+pretend city from any folder of models: `cargo run --example test_city MODELS OUT`. Push to a
+branch called `ui-test` to click through the app on Windows and get screenshots.
 
 ## Releasing
 
