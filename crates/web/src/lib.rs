@@ -7,22 +7,22 @@ use mapsmith_core::{drawable, map, resource::Resource, texture, Result};
 use serde_json::{json, Value};
 
 #[no_mangle]
-pub extern "C" fn alloc(len: usize) -> *mut u8 {
+pub extern "C" fn ms_alloc(len: usize) -> *mut u8 {
     Box::into_raw(vec![0u8; len].into_boxed_slice()) as *mut u8
 }
 
 /// # Safety
-/// `p` and `len` must come from `alloc`, or be a reply and its total length.
+/// `p` and `len` must come from `ms_alloc`, or be a reply and its total length.
 #[no_mangle]
-pub unsafe extern "C" fn free(p: *mut u8, len: usize) {
+pub unsafe extern "C" fn ms_free(p: *mut u8, len: usize) {
     drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, len)));
 }
 
 /// Kinds: 0 model, 1 textures, 2 map, 3 types.
 /// # Safety
-/// `p` and `len` must describe a buffer from `alloc`.
+/// `p` and `len` must describe a buffer from `ms_alloc`.
 #[no_mangle]
-pub unsafe extern "C" fn open(kind: u32, p: *const u8, len: usize, max_texture: usize) -> *mut u8 {
+pub unsafe extern "C" fn ms_open(kind: u32, p: *const u8, len: usize, max_texture: usize) -> *mut u8 {
     let mut blob = Blob(vec![]);
     let j = match read(kind, std::slice::from_raw_parts(p, len), max_texture, &mut blob) {
         Ok(v) => v,

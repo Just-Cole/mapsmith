@@ -14,13 +14,13 @@ async function startCore() {
   core = (await WebAssembly.instantiate(wasm, {})).instance.exports;
 }
 function readFile(kind, bytes) {
-  const p = core.alloc(bytes.length);
+  const p = core.ms_alloc(bytes.length);
   new Uint8Array(core.memory.buffer, p, bytes.length).set(bytes);
-  const r = core.open(kind, p, bytes.length, phone ? 512 : 1024);
-  core.free(p, bytes.length);
+  const r = core.ms_open(kind, p, bytes.length, phone ? 512 : 1024);
+  core.ms_free(p, bytes.length);
   const [total, jl] = new Uint32Array(core.memory.buffer, r, 2);
   const out = new Uint8Array(core.memory.buffer, r, total).slice();
-  core.free(r, total);
+  core.ms_free(r, total);
   const json = JSON.parse(new TextDecoder().decode(out.subarray(8, 8 + jl)));
   if (json.error) throw new Error(json.error);
   return { json, data: out.subarray(8 + jl) };
