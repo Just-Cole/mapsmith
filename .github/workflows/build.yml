@@ -77,7 +77,8 @@ jobs:
           MSYS2_ARG_CONV_EXCL='*' release/Mapsmith-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
           test "$("$LOCALAPPDATA/Programs/Mapsmith/Mapsmith.exe" --version | tr -d '\r')" = "$V"
       - name: Publish
-        run: gh release create "v$V" release/* --target "$GITHUB_SHA" --title "Mapsmith $V" --notes "Early version: it views maps and can't edit them yet. Most people want **Mapsmith-Setup.exe**. Windows may warn that the publisher is unknown, because the program isn't signed: choose More info, then Run anyway."
+        run: |
+          gh release create "v$V" release/* --target "$GITHUB_SHA" --title "Mapsmith $V" --notes "Early version: it views maps and can't edit them yet. Most people want **Mapsmith-Setup.exe**. Windows may warn that the publisher is unknown, because the program isn't signed: choose More info, then Run anyway."
       - name: Check that an older copy updates itself
         run: |
           MAPSMITH_VERSION=0.0.1 cargo build --release --locked -p mapsmith-app
